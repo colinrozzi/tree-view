@@ -8,7 +8,20 @@
 <script type="module" src="a/tree.js"></script>
 </head>
 <body>
-<header><h1>Tree</h1><span id="status">loading</span></header>
+<header id="bar">
+<button type="button" id="mode" title="tree or thread">Tree / Thread</button>
+<button type="button" id="here" title="back to the current card">Where I am</button>
+<details id="refs-menu"><summary>Refs</summary><ul id="refs"></ul></details>
+<input id="find" type="search" placeholder="find (/)" aria-label="find">
+<button type="button" id="more-up" hidden>Show earlier</button>
+<button type="button" id="more-down" hidden>Show more</button>
+<span class="grow"></span>
+<button type="button" id="zoom-out" aria-label="zoom out">−</button>
+<button type="button" id="zoom-in" aria-label="zoom in">+</button>
+<span id="status" role="status">loading</span>
+</header>
 <main id="plane"></main>
+<aside id="panel" hidden></aside>
+<div id="announce" class="sr" aria-live="polite"></div>
 </body>
 </html>

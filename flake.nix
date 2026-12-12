@@ -29,6 +29,7 @@
         cp ${./package-start.wisp} src/package-start.wisp
         cp ${./tree.wisp} src/tree.wisp
         cp ${./assets.wisp} src/assets.wisp
+        cp -r ${./assets} src/assets
         cp ${./package/tree-view.toml} src/package/tree-view.toml
         THEATER_REPL=${wisp}/bin/theater-repl bash src/package.sh $out
         cp ${./package/tree-view.toml} $out/tree-view.toml
@@ -42,8 +43,17 @@
       };
       # the tools the tests run with: the pinned bundler and daemon, binaryen, python3, and node for
       # the page's pure modules (tests/model, node --test; no npm packages)
-      devShells.${system}.default = pkgs.mkShell {
-        packages = [ wisp pkgs.binaryen pkgs.python3 pkgs.nodejs ];
+      devShells.${system} = {
+        default = pkgs.mkShell {
+          packages = [ wisp pkgs.binaryen pkgs.python3 pkgs.nodejs ];
+        };
+        # the page in real browsers (tests/test-page): Playwright and its browsers from nixpkgs,
+        # kept out of the default shell so the other tests don't fetch them
+        browser = pkgs.mkShell {
+          packages = [ (pkgs.python3.withPackages (p: [ p.playwright ])) ];
+          PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+          PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+        };
       };
     };
 }

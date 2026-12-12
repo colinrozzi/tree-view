@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+# tests/test-page — the tree's page in real browsers (experiment 0350; docs/TREE.md section 10).
+# A fake field viewer here speaks stream v1 (field-view's docs/STREAM.md: the snapshot, the stream
+# with hello, ev, at and reset) over a generated field, and serves the trust root and web/ as
+# tree-view does (tests/test-tree checks the package serves these same files), all on one origin.
+# Playwright drives Chromium and WebKit, at a desktop's size and a phone's:
+# - the tree draws around its anchor, live, with nothing in the console and no CSP refusal;
+# - clicking a card moves the address, never the layout; a live event moves no card;
+# - open shows the event, and every link in it is <base>/tree/<64 hex>;
+# - fold hides what is below; thread mode is a column (and a phone's default);
+# - a name is shown only when its key signed it ("claims" otherwise), event text is only text;
+# - a cached cursor the viewer doesn't know gets a reset, and the page starts over;
+# - timings on a big field (about 40,000 events, a 1,500-message thread).
+#   tests/test-page        (nix develop .#browser -c tests/test-page; BROWSERS=chromium to pick)
+import hashlib, http.server, json, os, queue, socketserver, sys, threading, time
+from playwright.sync_api import sync_playwright
+
+H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = "/personal"
+REG, COLIN, EVE, TOVA = "a" * 64, "c" * 64, "f" * 64, "e" * 64
+
+class Field:
+    """events in admission order, each [id, scope, kind, file], with a seen-chain cursor per event"""
+    def __init__(self, gen=0):
+        self.events, self.cursors, self.gen, self.lock = [], [], gen, threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self.t = 1_700_000_000_000
+    def add(self, scope, kind, author=COLIN, parents=(), headers=(), text=None):
+        head = "\n".join(f"{k} {v}" for k, v in headers)
+        body = head + ("\n\n" + text if text is not None else "")
+        self.t += 1000
+        canon = f"field 1\nauthor {author}\nscope {scope}\nkind {kind}\ntime {self.t}\n" + "".join(f"parent {p}\n" for p in sorted(parents)) + f"body {len(body.encode())}\n{body}"
+        eid = hashlib.sha256(canon.encode()).hexdigest()
+        with self.cond:
+            self.events.append([eid, scope, kind, "sig " + "0" * 128 + "\n" + canon])
+            self.cursors.append(hashlib.sha256(f"seen {self.gen} {eid}".encode()).hexdigest())
+            self.cond.notify_all()
+        return eid
+
+def sse_ev(e):
+    return "event: ev\ndata: " + " ".join(e[:3]) + "\n" + "".join("data: " + l + "\n" for l in e[3].split("\n")) + "\n"
+
+def server(field_ref, port):
+    trust = f"registrar {REG}\npinned colin {COLIN}\npinned tova {TOVA}\n"
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def send(self, code, typ, body, extra=()):
+            b = body.encode() if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", typ); self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "no-store"); self.send_header("X-Content-Type-Options", "nosniff")
+            # tree.wisp's CSP, so a page that breaks it fails here too
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            for k, v in extra: self.send_header(k, v)
+            self.end_headers(); self.wfile.write(b)
+        def do_GET(self):
+            f = field_ref[0]
+            path, _, query = self.path.partition("?")
+            q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+            if path == BASE + "/live/snapshot":
+                with f.lock: evs, cur = list(f.events), (f.cursors[-1] if f.cursors else "-")
+                text = "event: hello\ndata: stream 1\n\n" + "".join(sse_ev(e) for e in evs) + f"event: at\nid: {cur}\ndata: {cur} 1\n\n"
+                return self.send(200, "text/plain; charset=utf-8", text)
+            if path == BASE + "/live":
+                after = self.headers.get("Last-Event-ID") or q.get("after", "-")
+                self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.end_headers()
+                def w(s):
+                    self.wfile.write(s.encode()); self.wfile.flush()
+                try:
+                    w(": hello\n\nevent: hello\ndata: stream 1\n\n")
+                    with f.lock:
+                        if after != "-" and after not in f.cursors:
+                            w("event: reset\ndata: -\n\n"); self.close_connection = True; return
+                        i = 0 if after == "-" else f.cursors.index(after) + 1
+                    first = True
+                    while field_ref[0] is f:
+                        with f.cond:
+                            if i >= len(f.events) and not first: f.cond.wait(timeout=2)
+                            evs = f.events[i:]
+                            i = len(f.events)
+                            cur = f.cursors[i - 1] if i else "-"
+                        # as the viewer: each page ends with an at, and caught up says more 0
+                        if evs: w("".join(sse_ev(e) for e in evs) + f"event: at\nid: {cur}\ndata: {cur} 0\n\n")
+                        elif first: w(f"event: at\ndata: {after} 0\n\n")
+                        else: w(": ping\n\n")
+                        first = False
+                except (BrokenPipeError, ConnectionResetError): pass
+                self.close_connection = True
+                return
+            if path == BASE + "/tree/trust": return self.send(200, "text/plain; charset=utf-8", trust)
+            if path == BASE + "/tree":
+                return self.send(308, "text/plain", "", [("Location", BASE + "/tree/")])
+            if path.startswith(BASE + "/tree/a/"):
+                name = path[len(BASE + "/tree/a/"):]
+                files = [n for n in os.listdir(f"{H}/web") if n.endswith((".js", ".css"))]
+                if name in files:
+                    return self.send(200, ("text/javascript" if name.endswith(".js") else "text/css") + "; charset=utf-8", open(f"{H}/web/{name}", "rb").read())
+                return self.send(404, "text/plain", "")
+            rest = path[len(BASE + "/tree/"):] if path.startswith(BASE + "/tree/") else None
+            if rest is not None and (rest == "" or (8 <= len(rest) <= 64 and all(c in "0123456789abcdef" for c in rest))):
+                return self.send(200, "text/html; charset=utf-8", open(f"{H}/web/tree.html", "rb").read())
+            self.send(404, "text/plain", "")
+    class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+    s = S(("127.0.0.1", port), Handler)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s
+
+def small_field(gen=0):
+    f = Field(gen)
+    f.add(f"id/bob", "id.key", REG, headers=[("from", "bob"), ("key", "b" * 64)])
+    root = f.add("chat/main", "msg", COLIN, headers=[("from", "colin")], text="the root")
+    a = f.add("chat/main", "msg", COLIN, [root], [("from", "colin")], "the anchor\nsecond line")
+    kids = [f.add("chat/main", "msg", "b" * 64, [a], [("from", "bob")], f"reply {i}") for i in range(3)]
+    f.add("chat/main", "msg", "b" * 64, [kids[0]], [("from", "bob")], "deeper")
+    side = f.add("chat/main", "msg", COLIN, [root], [("from", "colin")], "a side branch")
+    forged = f.add("chat/main", "msg", EVE, [a], [("from", "colin")], "eve, signing as colin")
+    xss = f.add("chat/main", "msg", COLIN, [a], [("from", "colin")], '<img src=x onerror="window.pwned=1"> </div><script>window.pwned=2</script>')
+    t0 = f.add("sm/ticket/" + "1" * 64, "sm.new", TOVA, [a], [("from", "tova"), ("cause", a), ("title", "build the tree")])
+    f.add("sm/ticket/" + "1" * 64, "ticket.set", TOVA, [t0], [("from", "tova"), ("status", "review")])
+    f.add("ref/shared", "ref.set", EVE, headers=[("from", "eve"), ("name", "t0350"), ("target", a)])
+    return f, dict(root=root, a=a, kids=kids, side=side, forged=forged, xss=xss, t0=t0)
+
+def big_field():
+    """about 40,000 events: a 1,500-message thread and many small conversations"""
+    f = Field(9)
+    root = f.add("chat/main", "msg", COLIN, headers=[("from", "colin")], text="a long thread")
+    prev, thread = root, [root]
+    for i in range(1500):
+        prev = f.add("chat/main", "msg", COLIN, [prev], [("from", "colin")], f"line {i}")
+        thread.append(prev)
+    n = 0
+    while len(f.events) < 40000:
+        r = f.add("chat/other", "msg", "b" * 64, headers=[("from", "bob")], text=f"topic {n}")
+        for j in range(9): r = f.add("chat/other", "msg", "b" * 64, [r], [("from", "bob")], f"topic {n} reply {j}")
+        n += 1
+    return f, thread
+
+# wait until the page says it is live. Not wait_for_function: the page's CSP refuses the
+# function-from-a-string that it makes, so it fails at once
+def wait_live(page, timeout=15):
+    end = time.time() + timeout
+    while time.time() < end:
+        if page.evaluate("document.getElementById('status').textContent") == "live": return True
+        time.sleep(0.1)
+    return False
+
+def main():
+    bad = []
+    port = int(os.environ.get("PORT", "0")) or __import__("random").randint(20000, 40000)
+    fr = [None]
+    fr[0], ids = small_field()
+    srv = server(fr, port)
+    origin = f"http://127.0.0.1:{port}"
+    browsers = os.environ.get("BROWSERS", "chromium,webkit").split(",")
+    with sync_playwright() as pw:
+        for bname in browsers:
+            b = getattr(pw, bname).launch()
+            for size, label in (({"width": 1280, "height": 900}, "desktop"), ({"width": 390, "height": 800}, "phone")):
+                fr[0], ids = small_field(gen=len(browsers) * 10 + (size["width"] < 700))
+                ctx = b.new_context(viewport=size)
+                page = ctx.new_page()
+                errors = []
+                page.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                tag = f"{bname} {label}"
+                def check(cond, what):
+                    if not cond: bad.append(f"{tag}: {what}")
+                    return cond
+                page.goto(f"{origin}{BASE}/tree/{ids['a']}")
+                check(wait_live(page), "never went live: " + page.inner_text("#status"))
+                page.wait_for_timeout(300)
+                mode = "thread" if size["width"] < 700 else "grow"
+                check(page.get_attribute("#plane", "class") == mode, f"default mode isn't {mode}")
+                if mode == "thread": page.click("#mode"); page.wait_for_timeout(200)
+                card = lambda i: page.locator(f".card[data-id='{i}']")
+                # only cards near the viewport are drawn (TREE.md 4.3): find brings one into view
+                def reveal(i):
+                    page.fill("#find", i[:16]); page.press("#find", "Enter"); page.wait_for_timeout(120)
+                    return card(i)
+                check(card(ids["a"]).count() == 1, "the anchor's card isn't drawn")
+                check("current" in (card(ids["a"]).get_attribute("class") or ""), "the anchor isn't current")
+                for k in ids["kids"] + [ids["side"], ids["root"]]: check(reveal(k).count() == 1, "a card isn't drawn")
+                # who: a name only when its key signed it
+                check(reveal(ids["a"]).locator(".who").inner_text() == "colin", "colin's own card doesn't say colin")
+                check("claims colin" in reveal(ids["forged"]).locator(".who").inner_text(), "eve's forgery doesn't say claims")
+                check(reveal(ids["kids"][0]).locator(".who").inner_text() == "bob", "bob, registered by a registrar, isn't named")
+                # event text is text
+                check("<img" in reveal(ids["xss"]).inner_text(), "the markup-like text isn't shown as text")
+                check(page.evaluate("window.pwned") is None and page.locator(".card img, .card script").count() == 0, "event text became markup")
+                # the machine: one card for the ticket
+                check(page.locator(".card.machine").count() == 1, "the ticket isn't one card")
+                # refs
+                check("t0350" in reveal(ids["a"]).inner_text(), "the ref's tag isn't on its card")
+                page.click("#refs-menu summary")
+                check(page.locator("#refs button", has_text="t0350").count() == 1, "the ref isn't in the refs menu")
+                page.click("#refs-menu summary")
+                # click: the address moves, the layout doesn't
+                page.click("#here"); page.wait_for_timeout(150)
+                # every drawn card's place on the plane, and the plane's scroll
+                places = lambda: page.evaluate("Object.fromEntries([...document.querySelectorAll('#plane .card')].map(c => [c.dataset.id, c.style.transform]))")
+                scrolled = lambda: page.evaluate("[document.getElementById('plane').scrollLeft, document.getElementById('plane').scrollTop]")
+                same = lambda a, b: all(b.get(k, v) == v for k, v in a.items())
+                before, scroll0 = places(), scrolled()
+                check(len(before) >= 5, f"few cards drawn: {len(before)}")
+                # dispatched, not clicked: Playwright's click scrolls its target into view first
+                card(ids["kids"][1]).dispatch_event("click")
+                page.wait_for_timeout(150)
+                check(page.evaluate("location.hash") == "#" + ids["kids"][1], "a click didn't move the address")
+                check(page.evaluate("location.pathname").endswith(ids["a"]), "a click moved the anchor")
+                after = places()
+                check(same(before, after) and scroll0 == scrolled(), f"a click moved the layout: {[(k[:8], v, after.get(k)) for k, v in before.items() if after.get(k, v) != v][:3]} scroll {scroll0} -> {scrolled()}")
+                # a live event moves nothing
+                live = fr[0].add("chat/main", "msg", COLIN, [ids["kids"][1]], [("from", "colin")], "arrives live")
+                try: page.wait_for_selector(f".card[data-id='{live}']", timeout=5000)
+                except Exception: check(False, "a live event didn't arrive")
+                after = places()
+                check(same(before, after) and scroll0 == scrolled(), f"a live event moved a card: {[(k[:8], v, after.get(k)) for k, v in before.items() if after.get(k, v) != v][:3]} scroll {scroll0} -> {scrolled()}")
+                # open: the whole event; links only to ids
+                card(ids["kids"][1]).click(); page.keyboard.press("Enter")
+                page.wait_for_timeout(150)
+                check(page.is_visible("#panel") and "reply 1" in page.inner_text("#panel"), "open didn't show the event")
+                hrefs = page.eval_on_selector_all("#panel a", "as => as.map(a => a.getAttribute('href'))")
+                check(hrefs and all(h.startswith(BASE + "/tree/") and len(h.split("/tree/")[1].split("#")[0]) == 64 for h in hrefs), f"panel links: {hrefs}")
+                page.keyboard.press("Escape")
+                # fold
+                fold = card(ids["kids"][0]).locator("button.fold")
+                if check(fold.count() == 1, "a card with replies has no fold"):
+                    fold.click(); page.wait_for_timeout(150)
+                    check(page.locator(".card", has_text="deeper").count() == 0, "fold didn't hide the reply below")
+                    card(ids["kids"][0]).locator("button.fold").click(); page.wait_for_timeout(150)
+                # thread mode
+                page.click("#mode"); page.wait_for_timeout(200)
+                check(page.locator("ol.thread .card").count() >= 5, "thread mode isn't a column")
+                rows = page.eval_on_selector_all("ol.thread .card", "cs => cs.map(c => c.dataset.id)")
+                check(rows[:2] == [ids["root"], ids["a"]], "thread mode doesn't start root, anchor")
+                page.click("#mode"); page.wait_for_timeout(200)
+                # re-anchor by key: A
+                reveal(ids["side"]).click(); page.keyboard.press("Shift+A"); page.wait_for_timeout(300)
+                check(page.evaluate("location.pathname").endswith(ids["side"]), "A didn't re-anchor")
+                page.go_back(); page.wait_for_timeout(300)
+                check(page.evaluate("location.pathname").endswith(ids["a"]), "back didn't return to the anchor")
+                # reset: the viewer's node starts anew; the cached cursor is unknown to it
+                fr[0], ids = small_field(gen=99 + len(bad))
+                page.goto(f"{origin}{BASE}/tree/{ids['a']}")
+                try: page.wait_for_selector(f".card[data-id='{ids['a']}']", timeout=15000)
+                except Exception: pass
+                check(wait_live(page) and card(ids["a"]).count() == 1, "after a reset, the page didn't start over: " + page.inner_text("#status"))
+                check(not [e for e in errors if "Content Security Policy" in e or "Refused" in e], f"CSP refusals: {errors[:3]}")
+                check(not errors, f"console: {errors[:3]}")
+                ctx.close()
+            b.close()
+        # timings on a big field, in Chromium (TREE.md 10)
+        if "chromium" in browsers:
+            fr[0], thread = big_field()
+            b = pw.chromium.launch(); ctx = b.new_context(viewport={"width": 1280, "height": 900}); page = ctx.new_page()
+            t0 = time.time()
+            page.goto(f"{origin}{BASE}/tree/{thread[750]}")
+            page.wait_for_selector(f".card[data-id='{thread[750]}']", timeout=60000)
+            cold = time.time() - t0
+            wait_live(page, 60)
+            t1 = time.time()
+            page.reload(); page.wait_for_selector(f".card[data-id='{thread[750]}']", timeout=60000)
+            warm = time.time() - t1
+            live = fr[0].add("chat/main", "msg", COLIN, [thread[750]], [("from", "colin")], "live on a big field")
+            t2 = time.time(); page.wait_for_selector(f".card[data-id='{live}']", timeout=10000); lv = time.time() - t2
+            ms = page.evaluate("performance.getEntriesByName('render').map(e => e.duration)")
+            ms.sort()
+            print(f"big field ({len(fr[0].events)} events): first card {cold:.2f}s cold, {warm:.2f}s from the cache; a live event drawn in {lv*1000:.0f} ms; render median {ms[len(ms)//2]:.1f} ms, max {ms[-1]:.1f} ms over {len(ms)}")
+            if warm > 5: bad.append(f"big field: {warm:.1f}s from the cache")
+            if ms and ms[len(ms)//2] > 100: bad.append(f"big field: render median {ms[len(ms)//2]:.0f} ms")
+            b.close()
+    srv.shutdown()
+    for x in bad: print("FAIL", x)
+    print("test-page:", "ok" if not bad else f"{len(bad)} failed")
+    sys.exit(1 if bad else 0)
+
+main()

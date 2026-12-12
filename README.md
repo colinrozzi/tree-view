@@ -13,8 +13,12 @@ small; tree-view is the pages on it, and each releases alone.
   `<base>/tree/<id>` (the page), `<base>/tree/a/<name>` (its files, by exact name) and
   `<base>/tree/trust`. Anything else is 404, any method but GET 405. Every answer has a strict CSP
   and nosniff.
-- `web/`: the page's sources (`tree.html`, `tree.js`, `tree.css`). `tools/assets.sh` generates
-  `assets.wisp` from them, one Wisp string per file; it is committed, and CI checks it matches.
+- `web/`: the page. `tree.html`, `tree.css` and ES modules, plain JavaScript with no framework
+  and no npm (TREE.md 7): `event.js`, `graph.js`, `ids.js`, `machines.js`, `window.js` and
+  `layout.js` are pure (no DOM, no globals); `stream.js` reads the viewer's stream and keeps it in
+  IndexedDB; `view.js` draws; `tree.js` holds the state, the address, the bar and the keys.
+  `tools/assets.sh` generates `assets.wisp` and `assets/part-<n>.wisp` from them (the bundler takes
+  files of at most 64 KB); they are committed, and CI checks they match.
 - `package-start.wisp`: the start file. Its args: `listen` (`127.0.0.1:<port>`), `base` (`/`, or a
   path not ending in `/`: the same base as the field viewer it sits beside), `registrars` (`-`, or
   64-hex keys `k1,k2`) and `pinned` (`-`, or `name:key,name:key`), the trust root of TREE.md 5.3,
@@ -23,7 +27,11 @@ small; tree-view is the pages on it, and each releases alone.
   file runs from one) and `tcp`, listen on its own address only. No filesystem, no connect, no
   key, no runtime.
 - `package.sh`: builds `dist/tree-view.wasm` with `theater-repl bundle --manifest`.
-- `tests/test-tree`: end to end on a throwaway daemon (`nix develop -c tests/test-tree`).
+- `tests/test-tree`: the package end to end on a throwaway daemon (`nix develop -c tests/test-tree`).
+- `tests/test-model`: the pure modules under `node --test` (`nix develop -c tests/test-model`).
+- `tests/test-page`: the page in Chromium and WebKit, desktop and phone, against a fake viewer that
+  speaks stream v1 over a generated field, with timings on a 40,000-event field
+  (`nix develop .#browser -c tests/test-page`; `BROWSERS=chromium` for one).
 
 **Releases** are built by nix (`flake.nix`) with the theater-repl `WISP` names (v0.1.88, by its
 published sha256). The same sources give the same bytes: CI builds twice and compares. A tag
