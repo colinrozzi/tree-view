@@ -24,6 +24,8 @@ jobs:
         run: |
           tools/assets.sh "$RUNNER_TEMP/assets.wisp"
           cmp assets.wisp "$RUNNER_TEMP/assets.wisp"
+      - name: the page's model (tests/test-model, node --test)
+        run: nix develop -c tests/test-model
       - name: build, then build again and compare (nix --rebuild fails on any byte that differs)
         run: |
           nix build .#tree-view -L

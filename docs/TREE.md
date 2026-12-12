@@ -284,6 +284,10 @@ script) means a mistake can't run anything.
 - `deploy/<unit>`: a request and the events naming it in a `request` header;
 - `run/…`: a proposal and the events naming it in a `proposal` header.
 
+The first two are machines by scope, which the node's rules guard. The last two are machines by a
+header that anyone can write, so they are machines only once their readers land (layer 2 below,
+step 5), and are plain events until then (step 2, cedar).
+
 The machine's events in the window collapse into one card, drawn where its first event in the
 window would be. Edges into and out of any of its steps become edges of the card.
 

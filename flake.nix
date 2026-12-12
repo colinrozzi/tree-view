@@ -40,9 +40,10 @@
         inherit tree-view wisp;
         default = tree-view;
       };
-      # the tools the tests run with: the pinned bundler and daemon, binaryen, python3
+      # the tools the tests run with: the pinned bundler and daemon, binaryen, python3, and node for
+      # the page's pure modules (tests/model, node --test; no npm packages)
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ wisp pkgs.binaryen pkgs.python3 ];
+        packages = [ wisp pkgs.binaryen pkgs.python3 pkgs.nodejs ];
       };
     };
 }

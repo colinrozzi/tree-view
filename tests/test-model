@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# tests/test-model — the page's pure modules (web/event.js, graph.js, ids.js, machines.js,
+# window.js) under node's own test runner, on small fields built in the tests (tests/model/). No
+# npm packages: node and its standard library only.
+#   tests/test-model      (node on PATH: nix develop -c tests/test-model)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec node --test tests/model/*.test.js

@@ -3,8 +3,8 @@
 # package.sh (or TREE_PACKAGE, a package the flake built), started from package/tree-view.toml
 # filled in, as a host would. Checks:
 # - <base>/tree redirects to <base>/tree/; the page at tree/ and tree/<id> (8 to 64 lowercase hex)
-#   is web/tree.html; tree/a/<name> is that file of web/ by exact name; each with a strict CSP and
-#   nosniff;
+#   is web/tree.html; tree/a/<name> is each .js and .css of web/ by exact name; each with a strict
+#   CSP and nosniff;
 # - tree/trust is exactly the registrars and pinned args, as lines;
 # - anything else is 404 (other files, ../, a bad id, a path outside <base>/tree), a POST 405, a
 #   head over 8000 bytes 431;
@@ -73,7 +73,10 @@ for t in (B + "/tree/", B + "/tree/" + ID, B + "/tree/" + ID[:8], B + "/tree/" +
     r = http("GET", t)
     if "200" not in status(r) or "content-type: text/html" not in head(r): bad.append(f"GET {t}: {status(r) or 'no answer'}, wanted the page")
     elif body(r) != web("tree.html"): bad.append(f"GET {t}: not web/tree.html")
-for name, typ in (("tree.js", "text/javascript"), ("tree.css", "text/css")):
+import os
+files = sorted(f for f in os.listdir(f"{H}/web") if f.endswith((".js", ".css")))
+if "tree.js" not in files or "graph.js" not in files: bad.append(f"web/ lacks files: {files}")
+for name, typ in ((f, "text/javascript" if f.endswith(".js") else "text/css") for f in files):
     r = http("GET", B + "/tree/a/" + name)
     if "200" not in status(r) or f"content-type: {typ}" not in head(r): bad.append(f"GET tree/a/{name}: {status(r)!r}")
     elif body(r) != web(name): bad.append(f"GET tree/a/{name}: not web/{name}")
