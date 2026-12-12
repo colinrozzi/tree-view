@@ -29,7 +29,8 @@ type = "timer"
 type = "tcp"
 allowed_listen = ["@LISTEN@"]
 allowed_connect = []
-max_connections = 64
+# no max_connections: it caps nothing on accept (theater #287, lux); on server2 the front's caps
+# stand in front of it
 
 [permission_policy.runtime]
 type = "disallow"

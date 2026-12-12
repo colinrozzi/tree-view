@@ -19,12 +19,376 @@
 </html>
 ")
   (define TREE-ASSETS (list
-    (list "tree.js" "text/javascript" "// tree.js: the tree's page (docs/TREE.md). For now a placeholder: it names the anchor from the
-// address and says the tree is coming. The tree itself comes in later steps (TREE.md section 12).
-const m = /\\/tree\\/([0-9a-f]{8,64})?$/.exec(location.pathname);
-const status = document.getElementById('status');
-status.textContent = m && m[1] ? 'anchor ' + m[1].slice(0, 8) : 'no anchor';
-document.getElementById('plane').textContent = 'The tree is being built (experiment 0350).';
+    (list "event.js" "text/javascript" "// event.js: one event, as the stream sends it (field-view's docs/STREAM.md 2.2), read into a plain
+// object. Pure: no DOM, no state (docs/TREE.md 7.2).
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+// whether s is an event id: 64 lowercase hex. Every link the page builds is from one (TREE.md 5.5)
+export function isId(s) { return typeof s === 'string' && HEX64.test(s); }
+
+// a body's header lines, up to its first blank line, and the text after it. A header is
+// \"<key> <value>\" (or a bare key, value \"\"); the first of a key wins, as the desktop reads them
+// (experiment chat.js headers()). all[key] holds every value, for a reader that must count them.
+export function headers(body) {
+  const i = body.indexOf('\\n\\n');
+  const head = i < 0 ? body : body.slice(0, i);
+  const h = {}, all = {};
+  for (const line of head.split('\\n')) {
+    if (!line) continue;
+    const j = line.indexOf(' ');
+    const k = j < 0 ? line : line.slice(0, j), v = j < 0 ? '' : line.slice(j + 1);
+    if (!Object.hasOwn(h, k)) h[k] = v;
+    (all[k] || (all[k] = [])).push(v);
+  }
+  return { h, all, text: i < 0 ? '' : body.slice(i + 2) };
+}
+
+// the node's file for an event (\"sig <hex>\\n\" and its canonical text, SPEC-node 2.5) -> an event:
+// { id, scope, kind, sig, author, time, parents, links, body, h, all, text }. The stream's
+// id, scope and kind are kept as the stream said them. Nothing here checks the signature or the
+// id: the node did, and the page trusts its viewer (TREE.md 5.3 is about who, not about bytes).
+export function parseEvent(id, scope, kind, file) {
+  let sig = '', text = file;
+  if (file.startsWith('sig ')) {
+    const nl = file.indexOf('\\n');
+    sig = nl < 0 ? file.slice(4) : file.slice(4, nl);
+    text = nl < 0 ? '' : file.slice(nl + 1);
+  }
+  const b = text.indexOf('\\nbody ');
+  const meta = b < 0 ? text : text.slice(0, b);
+  let body = '';
+  if (b >= 0) {
+    const nl = text.indexOf('\\n', b + 1);
+    body = nl < 0 ? '' : text.slice(nl + 1);
+  }
+  let author = '', time = 0;
+  const parents = [], links = [];
+  for (const line of meta.split('\\n')) {
+    if (line.startsWith('author ')) author = line.slice(7);
+    else if (line.startsWith('time ')) time = Number(line.slice(5)) || 0;
+    else if (line.startsWith('parent ')) parents.push(line.slice(7));
+    else if (line.startsWith('link ')) links.push(line.slice(5));
+  }
+  const { h, all, text: rest } = headers(body);
+  return { id, scope, kind, sig, author, time, parents, links, body, h, all, text: rest };
+}
+")
+    (list "graph.js" "text/javascript" "// graph.js: the field's edges and each event's main parent (docs/TREE.md section 2). Pure: a
+// graph is a plain object grown one event at a time by addEvent, in the stream's order; nothing
+// here touches the DOM or keeps state of its own (TREE.md 7.2).
+import { isId } from './event.js';
+
+// a machine's genesis: its cause, if it has one, is where it grew from (0184, 0344)
+const GENESIS = /^(sm\\.new|chat\\.branch|deploy\\.request|run\\.propose)$/;
+// the geneses whose cause is their main parent (TREE.md 2.2 rule 2)
+const HANG_BY_CAUSE = /^(sm\\.new|deploy\\.request|run\\.propose)$/;
+
+// an empty graph:
+//   byId[id]     the event (event.js), with at: its place in the stream's order
+//   order        ids, in the stream's order
+//   up[id]       [{ id, via }]: its edges to events held, via 'parent' or 'cause'
+//   down[id]     [id]: the events held with an edge to it
+//   causeOf[id]  its cause, once known; dupCause[id] when it named two (they count as none)
+//   wait[q]      [[child, via]]: edges to q, an event not held yet (a late one, or one a scope
+//                filter hides); linked when q arrives
+//   genWait[q]   [child]: geneses whose one parent q isn't held yet, so whether q is their cause
+//                (a parent in another scope) is judged when it arrives (0219)
+export function createGraph() {
+  return { byId: {}, order: [], up: {}, down: {}, causeOf: {}, dupCause: {}, wait: {}, genWait: {} };
+}
+
+function link(g, child, q, via) {
+  const ups = g.up[child] || (g.up[child] = []);
+  if (child === q || ups.some((p) => p.id === q)) return;
+  ups.push({ id: q, via });
+  (g.down[q] || (g.down[q] = [])).push(child);
+}
+function edge(g, child, q, via) {
+  if (g.byId[q]) link(g, child, q, via);
+  else (g.wait[q] || (g.wait[q] = [])).push([child, via]);
+}
+
+// add one event (event.js's parseEvent) -> true, or false for one already held (a reconnect
+// repeats up to a page, STREAM.md 3)
+export function addEvent(g, ev) {
+  const id = ev.id;
+  if (g.byId[id]) return false;
+  ev.at = g.order.length;
+  g.byId[id] = ev;
+  g.order.push(id);
+
+  // its cause: one `cause <id>` header (two count as none, so every reader agrees: lux), or for a
+  // genesis with one parent in another scope, that parent
+  const cs = (ev.all.cause || []).filter(isId);
+  if (cs.length === 1) g.causeOf[id] = cs[0];
+  else if (cs.length > 1) g.dupCause[id] = true;
+  else if (GENESIS.test(ev.kind) && ev.parents.length === 1) {
+    const p = ev.parents[0];
+    if (g.byId[p]) { if (g.byId[p].scope !== ev.scope) g.causeOf[id] = p; }
+    else (g.genWait[p] || (g.genWait[p] = [])).push(id);
+  }
+  // geneses that came before this, their one parent
+  for (const k of g.genWait[id] || []) if (!g.causeOf[k] && g.byId[k].scope !== ev.scope) g.causeOf[k] = id;
+  delete g.genWait[id];
+
+  // its edges: each parent, as a cause if it is one; a cause that isn't a parent, too. Both wait
+  // when their other end isn't held (TREE.md 2.1: the desktop dropped a late cause)
+  const cause = g.causeOf[id];
+  for (const p of ev.parents) if (isId(p)) edge(g, id, p, p === cause ? 'cause' : 'parent');
+  if (cause && !ev.parents.includes(cause)) edge(g, id, cause, 'cause');
+  // edges that waited for this one (a genesis judged just now links as a cause)
+  for (const [k, via] of g.wait[id] || []) link(g, k, id, g.causeOf[k] === id ? 'cause' : via);
+  delete g.wait[id];
+  return true;
+}
+
+// the one parent an event hangs from (TREE.md 2.2), among the events held -> its id, or '':
+// 1. a `main <id>` header naming one of its parents (0233);
+// 2. for sm.new, deploy.request and run.propose, its cause (a sequence parent, 0344, is drawn
+//    dashed instead);
+// 3. its first parent edge; 4. its cause.
+// A function of the event and the graph only, never of a window, so it hangs the same way from
+// any anchor.
+export function mainParent(g, id) {
+  const ev = g.byId[id], ups = g.up[id] || [];
+  if (!ev || !ups.length) return '';
+  const m = ev.h.main;
+  if (m && ups.some((p) => p.id === m)) return m;
+  if (HANG_BY_CAUSE.test(ev.kind)) {
+    const c = ups.find((p) => p.via === 'cause');
+    if (c) return c.id;
+  }
+  const p = ups.find((u) => u.via === 'parent');
+  if (p) return p.id;
+  return ups[0].id;
+}
+
+// its other edges, the ones drawn dashed: every edge but the main parent's
+export function otherParents(g, id) {
+  const m = mainParent(g, id);
+  return (g.up[id] || []).filter((p) => p.id !== m).map((p) => p.id);
+}
+")
+    (list "ids.js" "text/javascript" "// ids.js: who wrote an event (docs/TREE.md 5.3) and the refs (5.4). Pure: plain objects grown
+// one event at a time, in the stream's order (admission order, never time: SPEC-id 2).
+//
+// The trust root comes from the host, never from the field: the registrar keys and the protected
+// names' pinned keys, as tree-view serves them at <base>/tree/trust (parseTrust). From the id/
+// events, SPEC-id section 1 in full (lux):
+// - a name's first key counts only when a registrar signed it;
+// - after that, an add or a retire counts only when a current key of that name, or a registrar,
+//   signed it;
+// - a retired key never comes back, and the last key can't be retired;
+// - a pinned name's keys are exactly its pinned keys: its id/ events are ignored.
+import { isId } from './event.js';
+
+const NAME = /^[a-z0-9._-]{1,64}$/;
+
+// <base>/tree/trust's text -> { registrars: Set(key), pinned: Map(name -> Set(key)) }. A line it
+// doesn't know is skipped, so a later word can be added without breaking an older page.
+export function parseTrust(text) {
+  const registrars = new Set(), pinned = new Map();
+  for (const line of String(text).split('\\n')) {
+    const w = line.split(' ');
+    if (w[0] === 'registrar' && w.length === 2 && isId(w[1])) registrars.add(w[1]);
+    else if (w[0] === 'pinned' && w.length === 3 && NAME.test(w[1]) && isId(w[2])) {
+      if (!pinned.has(w[1])) pinned.set(w[1], new Set());
+      pinned.get(w[1]).add(w[2]);
+    }
+  }
+  return { registrars, pinned };
+}
+
+// an empty set of identities, from a trust root:
+//   names[name]  { cur: Map(key -> label), retired: Map(key -> time of its retirement) }
+//   owner        Map(key -> name): every current key's name, the pinned keys' too
+//   refs         Map(\"<owner> <name>\" -> ref): the refs that count (refEvent)
+export function createIds(trust) {
+  const owner = new Map();
+  for (const [name, keys] of trust.pinned) for (const k of keys) owner.set(k, name);
+  return { trust, names: {}, owner, refs: new Map() };
+}
+
+// whether key is name's at time (ms): a pinned name's pinned key; else a current key, or one retired
+// by an id.retire whose time is later than time (the node's own rule, SPEC-id 3)
+export function isKeyOf(ids, name, key, time) {
+  const pin = ids.trust.pinned.get(name);
+  if (pin) return pin.has(key);
+  const n = ids.names[name];
+  if (!n) return false;
+  if (n.cur.has(key)) return true;
+  return n.retired.has(key) && n.retired.get(key) > time;
+}
+
+// one id.key or id.retire in id/<name> -> true if it counted. Anything else is ignored.
+export function idEvent(ids, ev) {
+  if (!ev.scope.startsWith('id/')) return false;
+  const name = ev.scope.slice(3);
+  if (!NAME.test(name) || ev.h.from !== name || ids.trust.pinned.has(name)) return false;
+  const key = ev.h.key;
+  if (!isId(key)) return false;
+  const n = ids.names[name] || { cur: new Map(), retired: new Map() };
+  const byRegistrar = ids.trust.registrars.has(ev.author);
+  const byOwn = n.cur.has(ev.author);
+  if (ev.kind === 'id.key') {
+    if (n.retired.has(key) || n.cur.has(key)) return false;
+    // the first key only from a registrar; later ones from a registrar or a current key
+    if (!(byRegistrar || (n.cur.size > 0 && byOwn))) return false;
+    n.cur.set(key, ev.h.label || '');
+    ids.names[name] = n;
+    ids.owner.set(key, name);
+    return true;
+  }
+  if (ev.kind === 'id.retire') {
+    if (!n.cur.has(key) || n.cur.size === 1) return false;
+    if (!(byRegistrar || byOwn)) return false;
+    n.cur.delete(key);
+    n.retired.set(key, ev.time);
+    ids.owner.delete(key);
+    return true;
+  }
+  return false;
+}
+
+// who wrote ev -> { name } when its `from` is a name whose key signed it, else
+// { claims: <from or ''>, signer: <the signing key's name, or ''> }
+export function whoOf(ids, ev) {
+  const from = ev.h.from || '';
+  if (from && isKeyOf(ids, from, ev.author, ev.time)) return { name: from };
+  return { claims: from, signer: ids.owner.get(ev.author) || '' };
+}
+
+// one ref.set in ref/<owner> (headers name, target): the newest admitted one per (owner, name)
+// counts, and a target of \"-\" deletes the ref. A ref owned by anyone but \"shared\" counts only
+// when its owner's key signed it (5.4, the same check as whoOf). -> true if it counted
+export function refEvent(ids, ev) {
+  if (ev.kind !== 'ref.set' || !ev.scope.startsWith('ref/')) return false;
+  const owner = ev.scope.slice(4), name = ev.h.name || '', target = ev.h.target || '';
+  if (!NAME.test(owner) || !name || !target) return false;
+  if (owner !== 'shared' && !isKeyOf(ids, owner, ev.author, ev.time)) return false;
+  const k = owner + ' ' + name;
+  if (target === '-') ids.refs.delete(k);
+  else ids.refs.set(k, { owner, name, target, linkable: isId(target), id: ev.id, mover: whoOf(ids, ev), at: ev.at });
+  return true;
+}
+
+// the refs: shared first, then the newest set first
+export function refList(ids) {
+  return [...ids.refs.values()].sort((a, b) => (a.owner === 'shared' ? 0 : 1) - (b.owner === 'shared' ? 0 : 1) || b.at - a.at);
+}
+// a ref's label, from its verified owner and its name only (5.4)
+export function refTitle(r) { return r.owner === 'shared' ? r.name : r.owner + \"'s \" + r.name; }
+")
+    (list "machines.js" "text/javascript" "// machines.js: machines drawn as one card (docs/TREE.md 5.2). Pure.
+//
+// A machine is the events of one scope sm/<kind>/<64 hex> (tickets, PRs, sessions), or of
+// agents/<name> for agent.* kinds. Membership is by scope, which the node's rules guard. deploy/
+// and run/ machines, whose membership is a header anyone can write (a request, a proposal), wait
+// for their readers (TREE.md 5.2, step 5): until then their events are plain events.
+import { mainParent } from './graph.js';
+
+const SM = /^sm\\/([a-z]+)\\/([0-9a-f]{64})$/;
+const AGENT = /^agents\\/[a-z0-9][a-z0-9._-]{0,63}$/;
+
+// an event's machine -> its key (the scope), or '' for a plain event
+export function machineKey(ev) {
+  if (!ev) return '';
+  if (SM.test(ev.scope)) return ev.scope;
+  if (AGENT.test(ev.scope) && ev.kind.startsWith('agent.')) return ev.scope;
+  return '';
+}
+
+// a window's events (ids, any order) contracted into cards:
+//   rep[id]      the card an event is drawn in: its machine's first event in the window (by the
+//                stream's order), or itself for a plain event
+//   members[r]   a card's events, oldest first, its nested machines' included
+//   own[r]       its own machine's events only
+//   inner[r]     the cards nested in it, oldest first
+//   outer[r]     the card it is nested in, or ''
+// A machine whose first event in the window has a cause that is a step of another machine in the
+// window is nested in that machine's card: a ticket holds its PR, a PR its deploy (0223). Nesting
+// stops at 50 levels and never makes a loop.
+export function contract(g, ids) {
+  const sorted = [...ids].filter((id) => g.byId[id]).sort((a, b) => g.byId[a].at - g.byId[b].at);
+  const rep = {}, own = {}, first = {};
+  for (const id of sorted) {
+    const k = machineKey(g.byId[id]);
+    if (!k) { rep[id] = id; own[id] = [id]; continue; }
+    if (!first[k]) first[k] = id;
+    rep[id] = first[k];
+    (own[first[k]] || (own[first[k]] = [])).push(id);
+  }
+  const outer = {}, inner = {};
+  for (const r of Object.values(first)) {
+    const c = g.causeOf[r];
+    const host = c && rep[c] && machineKey(g.byId[c]) ? rep[c] : '';
+    if (!host || host === r) continue;
+    // no loop, and no deeper than 50
+    let x = host, depth = 0, loop = false;
+    while (x && depth < 50) { if (x === r) { loop = true; break; } x = outer[x] || ''; depth++; }
+    if (loop || depth >= 50) continue;
+    outer[r] = host;
+    (inner[host] || (inner[host] = [])).push(r);
+  }
+  for (const r in inner) inner[r].sort((a, b) => g.byId[a].at - g.byId[b].at);
+  // every card's members, its nested ones' included
+  const members = {};
+  const gather = (r, out, seen) => {
+    if (seen.has(r)) return out;
+    seen.add(r);
+    for (const id of own[r] || []) out.push(id);
+    for (const i of inner[r] || []) gather(i, out, seen);
+    return out;
+  };
+  for (const r in own) members[r] = gather(r, [], new Set()).sort((a, b) => g.byId[a].at - g.byId[b].at);
+  // a nested card's events are drawn in its outermost card
+  const top = (r) => { let x = r, n = 0; while (outer[x] && n < 50) { x = outer[x]; n++; } return x; };
+  const drawn = {};
+  for (const id of sorted) drawn[id] = top(rep[id]);
+  return { rep, own, members, inner, outer, drawn };
+}
+
+// the edges between cards: each drawn card's main parent among cards (its first member's main
+// parent that is drawn in another card), and its other parents among cards
+//   mainOf(g, id) -> id or '' (graph.js's mainParent, or one that stops at the window)
+export function cardEdges(g, c, mainOf = mainParent) {
+  const parent = {}, others = {};
+  const cards = Object.keys(c.members).filter((r) => !c.outer[r]);
+  for (const r of cards) {
+    let p = '';
+    const o = new Set();
+    for (const m of c.members[r]) {
+      const q = mainOf(g, m);
+      const cq = q && c.drawn[q];
+      if (cq && cq !== r && !p) p = cq;
+      for (const u of g.up[m] || []) { const cu = c.drawn[u.id]; if (cu && cu !== r) o.add(cu); }
+    }
+    o.delete(p);
+    parent[r] = p;
+    others[r] = [...o];
+  }
+  return { cards, parent, others };
+}
+
+// a generic card (5.2, layer 1): what each step claims and who claimed it, never a counted state
+//   who(ev) -> ids.js's whoOf for that event
+// -> { key, kind, short, title, steps: [{ id, kind, who, headers: [[k, v]] }] }
+export function genericCard(g, key, ownIds, who) {
+  const m = SM.exec(key);
+  const kind = m ? m[1] : 'agent';
+  const short = m ? m[2].slice(0, 8) : key.slice(7);
+  const evs = ownIds.map((id) => g.byId[id]);
+  const gen = evs.find((e) => e.kind === 'sm.new') || evs[0];
+  return {
+    key, kind, short,
+    title: (gen && gen.h.title) || '',
+    steps: evs.map((e) => ({
+      id: e.id, kind: e.kind, who: who(e),
+      headers: Object.entries(e.h).filter(([k]) => k !== 'from' && k !== 'cause' && k !== 'main'),
+    })),
+  };
+}
 ")
     (list "tree.css" "text/css" ":root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b70; --line: #e3e3e0; }
 @media (prefers-color-scheme: dark) { :root { --fg: #e8e8e6; --bg: #18181a; --muted: #9a9aa0; --line: #2e2e32; } }
@@ -33,6 +397,88 @@ body { margin: 0; padding: 0 16px; font: 15px/1.45 system-ui, sans-serif; color:
 header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--line); }
 h1 { font-size: 1.2rem; margin: 1rem 0 .6rem; }
 #status { color: var(--muted); font-size: .85rem; }
+")
+    (list "tree.js" "text/javascript" "// tree.js: the tree's page (docs/TREE.md). For now a placeholder: it names the anchor from the
+// address and says the tree is coming. The tree itself comes in later steps (TREE.md section 12).
+const m = /\\/tree\\/([0-9a-f]{8,64})?$/.exec(location.pathname);
+const status = document.getElementById('status');
+status.textContent = m && m[1] ? 'anchor ' + m[1].slice(0, 8) : 'no anchor';
+document.getElementById('plane').textContent = 'The tree is being built (experiment 0350).';
+")
+    (list "window.js" "text/javascript" "// window.js: the part of the field drawn around an anchor (docs/TREE.md section 3). Pure.
+import { mainParent } from './graph.js';
+
+// the desktop's sizes (session.js WIN), which work: a long chat is a few hundred events
+export const BUDGETS = { up: 40, down: 400, side: 300 };
+
+// the window around anchor:
+//   up    ancestors through main parents, at most budgets.up (the spine, anchor first)
+//   down  descendants, breadth first over every edge, at most budgets.down
+//   side  for each ancestor, its other children's subtrees, breadth first, at most budgets.side
+// -> { anchor, ids: Set, spine: [anchor, its main parent, ...], root, moreUp, moreDown,
+//      hang: { id -> the window event it hangs from ('' for the root) }, out: Set (events whose
+//      main parent is outside the window: they hang from the root, marked) }
+// An anchor the graph doesn't hold gives an empty window.
+export function windowAround(g, anchor, budgets = BUDGETS) {
+  const ids = new Set();
+  if (!g.byId[anchor]) return { anchor, ids, spine: [], root: '', moreUp: false, moreDown: false, hang: {}, out: new Set() };
+  const spine = [anchor];
+  ids.add(anchor);
+  let cur = mainParent(g, anchor), moreUp = false;
+  while (cur) {
+    if (ids.has(cur)) break;   // a loop: the field can't make one, but a page must not hang on it
+    if (spine.length > budgets.up) { moreUp = true; break; }
+    spine.push(cur); ids.add(cur);
+    cur = mainParent(g, cur);
+  }
+  const root = spine[spine.length - 1];
+  // breadth first from starts, adding at most budget events -> whether the budget ran out first
+  const bfs = (starts, budget) => {
+    const q = [];
+    let n = 0, qi = 0;
+    for (const k of starts) {
+      if (ids.has(k) || !g.byId[k]) continue;
+      if (n >= budget) return true;
+      ids.add(k); q.push(k); n++;
+    }
+    while (qi < q.length) {
+      for (const k of g.down[q[qi++]] || []) {
+        if (ids.has(k) || !g.byId[k]) continue;
+        if (n >= budget) return true;
+        ids.add(k); q.push(k); n++;
+      }
+    }
+    return false;
+  };
+  const moreDown = bfs(g.down[anchor] || [], budgets.down);
+  for (let i = 1; i < spine.length; i++) {
+    const on = spine[i - 1];
+    bfs((g.down[spine[i]] || []).filter((k) => k !== on), budgets.side);
+  }
+  // where each event hangs in the window: its main parent if it's in the window, else the nearest
+  // ancestor through main parents that is (64 steps at most), else the root, marked
+  const hang = {}, out = new Set();
+  for (const id of ids) {
+    if (id === root) { hang[id] = ''; continue; }
+    let p = mainParent(g, id), n = 0;
+    while (p && !ids.has(p) && n < 64) { p = mainParent(g, p); n++; }
+    if (p && ids.has(p) && p !== id) hang[id] = p;
+    else { hang[id] = root; out.add(id); }
+  }
+  return { anchor, ids, spine, root, moreUp, moreDown, hang, out };
+}
+
+// a window's budgets from the address (?up=&down=&side=), each a whole number in [1, 100000],
+// else the default; and back, leaving out the defaults (TREE.md 3: a link draws the same tree)
+export function budgetsFrom(search) {
+  const q = new URLSearchParams(search);
+  const one = (k) => { const v = q.get(k); const n = /^[0-9]{1,6}$/.test(v || '') ? Number(v) : 0; return n >= 1 && n <= 100000 ? n : BUDGETS[k]; };
+  return { up: one('up'), down: one('down'), side: one('side') };
+}
+export function budgetsQuery(b) {
+  const parts = ['up', 'down', 'side'].filter((k) => b[k] !== BUDGETS[k]).map((k) => k + '=' + b[k]);
+  return parts.length ? '?' + parts.join('&') : '';
+}
 ")
   ))
 )

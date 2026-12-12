@@ -14,9 +14,11 @@ str() { printf '"'; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$1"; printf '"'; }
   echo '  (provide TREE-HTML TREE-ASSETS)'
   printf '  (define TREE-HTML '; str "$here/web/tree.html"; echo ')'
   echo '  (define TREE-ASSETS (list'
-  for f in tree.js tree.css; do
-    case $f in *.js) t=text/javascript ;; *.css) t=text/css ;; esac
-    printf '    (list "%s" "%s" ' "$f" "$t"; str "$here/web/$f"; echo ')'
+  # every .js and .css in web/, by name (sorted, so the same files give the same bytes)
+  for p in $(cd "$here/web" && LC_ALL=C ls -1 -- *.js *.css); do
+    case $p in *.js) t=text/javascript ;; *.css) t=text/css ;; esac
+    case $p in *[!a-z0-9.-]*) echo "assets.sh: $p: names are a-z 0-9 . - only" >&2; exit 1 ;; esac
+    printf '    (list "%s" "%s" ' "$p" "$t"; str "$here/web/$p"; echo ')'
   done
   echo '  ))'
   echo ')'
