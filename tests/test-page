@@ -157,8 +157,10 @@ def main():
     browsers = os.environ.get("BROWSERS", "chromium,webkit").split(",")
     with sync_playwright() as pw:
         for bname in browsers:
+            print(f"test-page: {bname}", flush=True)
             b = getattr(pw, bname).launch()
             for size, label in (({"width": 1280, "height": 900}, "desktop"), ({"width": 390, "height": 800}, "phone")):
+                print(f"test-page: {bname} {label}", flush=True)
                 fr[0], ids = small_field(gen=len(browsers) * 10 + (size["width"] < 700))
                 ctx = b.new_context(viewport=size)
                 page = ctx.new_page()

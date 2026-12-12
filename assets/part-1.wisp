@@ -50,7 +50,7 @@ export function parseEvent(id, scope, kind, file) {
   for (const line of meta.split('\\n')) {
     if (line.startsWith('author ')) author = line.slice(7);
     else if (line.startsWith('time ')) time = Number(line.slice(5)) || 0;
-    else if (line.startsWith('parent ')) parents.push(line.slice(7));
+    else if (line.startsWith('parent ')) { const p = line.slice(7); if (isId(p)) parents.push(p); }   // checked here, once (lux)
     else if (line.startsWith('link ')) links.push(line.slice(5));
   }
   const { h, all, text: rest } = headers(body);
@@ -184,7 +184,7 @@ export function parseTrust(text) {
 }
 
 // an empty set of identities, from a trust root:
-//   names[name]  { cur: Map(key -> label), retired: Map(key -> time of its retirement) }
+//   names[name]  { cur: Map(key -> label), retired: Map(key -> { time, at } of its retirement) }
 //   owner        Map(key -> name): every current key's name, the pinned keys' too
 //   refs         Map(\"<owner> <name>\" -> ref): the refs that count (refEvent)
 export function createIds(trust) {
@@ -193,15 +193,18 @@ export function createIds(trust) {
   return { trust, names: {}, owner, refs: new Map() };
 }
 
-// whether key is name's at time (ms): a pinned name's pinned key; else a current key, or one retired
-// by an id.retire whose time is later than time (the node's own rule, SPEC-id 3)
-export function isKeyOf(ids, name, key, time) {
+// whether key is name's for an event claiming time (ms), admitted at `at` (its place in the stream):
+// a pinned name's pinned key; else a current key, or a retired one for an event both claiming a time
+// before the retirement (the node's own rule, SPEC-id 3) and admitted before it. The second closes
+// backdating with a retired key in the tree (lux): a time is a claim, the admission order isn't
+export function isKeyOf(ids, name, key, time, at = Infinity) {
   const pin = ids.trust.pinned.get(name);
   if (pin) return pin.has(key);
   const n = ids.names[name];
   if (!n) return false;
   if (n.cur.has(key)) return true;
-  return n.retired.has(key) && n.retired.get(key) > time;
+  const r = n.retired.get(key);
+  return !!r && r.time > time && r.at > at;
 }
 
 // one id.key or id.retire in id/<name> -> true if it counted. Anything else is ignored.
@@ -227,7 +230,7 @@ export function idEvent(ids, ev) {
     if (!n.cur.has(key) || n.cur.size === 1) return false;
     if (!(byRegistrar || byOwn)) return false;
     n.cur.delete(key);
-    n.retired.set(key, ev.time);
+    n.retired.set(key, { time: ev.time, at: ev.at === undefined ? Infinity : ev.at });
     ids.owner.delete(key);
     return true;
   }
@@ -238,7 +241,7 @@ export function idEvent(ids, ev) {
 // { claims: <from or ''>, signer: <the signing key's name, or ''> }
 export function whoOf(ids, ev) {
   const from = ev.h.from || '';
-  if (from && isKeyOf(ids, from, ev.author, ev.time)) return { name: from };
+  if (from && isKeyOf(ids, from, ev.author, ev.time, ev.at)) return { name: from };
   return { claims: from, signer: ids.owner.get(ev.author) || '' };
 }
 
@@ -249,7 +252,7 @@ export function refEvent(ids, ev) {
   if (ev.kind !== 'ref.set' || !ev.scope.startsWith('ref/')) return false;
   const owner = ev.scope.slice(4), name = ev.h.name || '', target = ev.h.target || '';
   if (!NAME.test(owner) || !name || !target) return false;
-  if (owner !== 'shared' && !isKeyOf(ids, owner, ev.author, ev.time)) return false;
+  if (owner !== 'shared' && !isKeyOf(ids, owner, ev.author, ev.time, ev.at)) return false;
   const k = owner + ' ' + name;
   if (target === '-') ids.refs.delete(k);
   else ids.refs.set(k, { owner, name, target, linkable: isId(target), id: ev.id, mover: whoOf(ids, ev), at: ev.at });
@@ -818,7 +821,9 @@ import { connect } from './stream.js';
 import { el, createPlane, drawThread, whoText } from './view.js';
 
 // ── the address ──────────────────────────────────────────────────────────
-const PATH = /^(.*)\\/tree\\/([0-9a-f]{8,64})?$/;
+// the base is plain path segments, as tree-view's arg base is, so a crafted address (//host/tree/)
+// can't make the page fetch elsewhere, whatever the CSP (lux)
+const PATH = /^((?:\\/[A-Za-z0-9._-]+)*)\\/tree\\/([0-9a-f]{8,64})?$/;
 const m = PATH.exec(location.pathname);
 const BASE = m ? m[1] : '';
 const treeUrl = (anchor, budgets, current) => BASE + '/tree/' + (anchor || '') + budgetsQuery(budgets) + (current ? '#' + current : '');

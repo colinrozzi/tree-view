@@ -11,7 +11,9 @@ import { connect } from './stream.js';
 import { el, createPlane, drawThread, whoText } from './view.js';
 
 // ── the address ──────────────────────────────────────────────────────────
-const PATH = /^(.*)\/tree\/([0-9a-f]{8,64})?$/;
+// the base is plain path segments, as tree-view's arg base is, so a crafted address (//host/tree/)
+// can't make the page fetch elsewhere, whatever the CSP (lux)
+const PATH = /^((?:\/[A-Za-z0-9._-]+)*)\/tree\/([0-9a-f]{8,64})?$/;
 const m = PATH.exec(location.pathname);
 const BASE = m ? m[1] : '';
 const treeUrl = (anchor, budgets, current) => BASE + '/tree/' + (anchor || '') + budgetsQuery(budgets) + (current ? '#' + current : '');

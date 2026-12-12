@@ -353,10 +353,17 @@ SPEC-id 2), never by `time`:
 - A pinned name's keys are exactly its pinned keys. Its `id/` events are ignored, so a protected
   name can't gain a key in the field without a new pin from host.
 
+**What the page checks, and what it doesn't** (lux). The page verifies no signature: it takes
+each event's author key, and the event's bytes, as the viewer serves them. So "who" rests on the
+node's admission check (it verified the signature) and on the viewer being on the page's own origin
+behind the login. What the page adds is the identity check above, which the node keeps only for
+validity.
+
 **What a card shows:**
 
-- `from` as a name only when the author key is a current key of that name (or a key retired by an
-  `id.retire` whose time is later than the event's, as the node's own rule).
+- `from` as a name only when the author key is a current key of that name, or a key retired by an
+  `id.retire` whose time is later than the event's (the node's own rule) and which the stream
+  brought after the event (so a retired key can't backdate into the tree; lux).
 - Otherwise "claims <from>", plus the signer's name if its key belongs to someone.
 
 This replaces the desktop's two scope regexes with the field's own identities. It also fixes the
