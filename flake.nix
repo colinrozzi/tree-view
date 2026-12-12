@@ -53,6 +53,11 @@
           packages = [ (pkgs.python3.withPackages (p: [ p.playwright ])) ];
           PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
           PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+          # WebKit needs an EGL display: on a machine without GL drivers (GitHub's runners) it gives
+          # up ("Could not create EGL display"), so it gets nixpkgs' Mesa, rendering in software
+          __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+          LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";
+          LIBGL_ALWAYS_SOFTWARE = "1";
         };
       };
     };
