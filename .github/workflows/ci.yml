@@ -1,0 +1,43 @@
+# tree-view's CI, on every pull request and push to main: assets.wisp is what web/ makes, the
+# package builds with nix (the pinned wisp, WISP and flake.nix) and is reproducible, then
+# tests/test-tree against that package on a throwaway daemon.
+# pull_request only (never pull_request_target), a read-only token, actions pinned by commit.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: the pinned wisp is the one WISP names
+        run: grep -q "releases/download/$(tr -d '[:space:]' < WISP)/theater-repl-linux-x86_64" flake.nix
+      - name: assets.wisp is what tools/assets.sh makes from web/
+        run: |
+          tools/assets.sh "$RUNNER_TEMP/assets.wisp"
+          cmp assets.wisp "$RUNNER_TEMP/assets.wisp"
+      - name: build, then build again and compare (nix --rebuild fails on any byte that differs)
+        run: |
+          nix build .#tree-view -L
+          nix build .#tree-view --rebuild
+          cat result/tree-view.wasm.sha256
+          mkdir dist && cp result/* dist/
+      - name: package.sh in the dev shell gives the same bytes
+        run: |
+          nix develop -c ./package.sh "$RUNNER_TEMP/again" >/dev/null
+          cmp dist/tree-view.wasm "$RUNNER_TEMP/again/tree-view.wasm"
+      - name: test-tree
+        run: TREE_PACKAGE=$PWD/dist/tree-view.wasm nix develop -c timeout 600 tests/test-tree
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tree-view
+          path: dist/
+          if-no-files-found: error

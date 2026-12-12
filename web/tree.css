@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fbfbfa; --muted: #6b6b70; --line: #e3e3e0; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e8e8e6; --bg: #18181a; --muted: #9a9aa0; --line: #2e2e32; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px; font: 15px/1.45 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--line); }
+h1 { font-size: 1.2rem; margin: 1rem 0 .6rem; }
+#status { color: var(--muted); font-size: .85rem; }
