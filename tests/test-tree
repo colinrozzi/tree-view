@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# tests/test-tree — the tree's package end to end on a throwaway daemon (experiment 0350): built by
+# package.sh (or TREE_PACKAGE, a package the flake built), started from package/tree-view.toml
+# filled in, as a host would. Checks:
+# - <base>/tree redirects to <base>/tree/; the page at tree/ and tree/<id> (8 to 64 lowercase hex)
+#   is web/tree.html; tree/a/<name> is that file of web/ by exact name; each with a strict CSP and
+#   nosniff;
+# - tree/trust is exactly the registrars and pinned args, as lines;
+# - anything else is 404 (other files, ../, a bad id, a path outside <base>/tree), a POST 405, a
+#   head over 8000 bytes 431;
+# - with base /, the same at /tree/...;
+# - a malformed listen, base, registrars or pinned stops the start: nothing listens;
+# - it evaluates nothing sent to it.
+#   tests/test-tree     (THEATER_REPL: wisp v0.1.88 as pinned in WISP; binaryen for package.sh)
+set -u
+H=$(cd "$(dirname "$0")/.." && pwd); TR=${THEATER_REPL:-theater-repl}
+free() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+T=$(mktemp -d); P=$(free); V=$(free); V2=$(free)
+trap '"$TR" -p "$P" down >/dev/null 2>&1; rm -rf "${T:?}"' EXIT
+PKG=${TREE_PACKAGE:-}
+if [ -z "$PKG" ]; then PKG=$("$H/package.sh" "$T/dist") || { echo "FAIL package.sh"; exit 1; }; fi
+REG=$(printf '1%.0s' $(seq 64)); PIN="colin:$(printf '2%.0s' $(seq 64)),runner.server3:$(printf '3%.0s' $(seq 64))"
+# man OUT LISTEN BASE REGISTRARS PINNED: the template filled in
+man() {
+  sed -e "s|@PACKAGE@|$(realpath "$PKG")|" -e "s|@LISTEN@|$2|" -e "s|@BASE@|$3|" \
+      -e "s|@REGISTRARS@|$4|" -e "s|@PINNED@|$5|" "$H/package/tree-view.toml" > "$1"
+}
+man "$T/tree.toml" "127.0.0.1:$V" /personal/f/test "$REG" "$PIN"
+man "$T/tree-top.toml" "127.0.0.1:$V2" / - -
+bads=""
+for b in "127.0.0.1:$(free)|/x/|-|-" "127.0.0.1:$(free)|x|-|-" "127.0.0.1:$(free)|/x|abc|-" "127.0.0.1:$(free)|/x|-|colin:$REG," \
+         "127.0.0.1:$(free)|/x|-|Colin:$REG" "127.0.0.1:$(free)|/x|-|colin" "127.0.0.1:$(free)|/x|${REG}0|-" "0.0.0.0:$(free)|/x|-|-"; do
+  IFS='|' read -r l bs r p <<<"$b"; n=$(( $(echo "$bads" | wc -w) + 1 ))
+  man "$T/bad$n.toml" "$l" "$bs" "$r" "$p"; bads="$bads $n:${l##*:}"
+done
+printf '[filesystem]\nroot = "%s"\n' "$T" > "$T/config.toml"
+"$TR" -p "$P" --config "$T/config.toml" serve > "$T/daemon.log" 2>&1 &
+for i in $(seq 1 40); do "$TR" -p "$P" list >/dev/null 2>&1 && break; sleep 0.25; done
+python3 -I - "$TR" "$P" "$T" "$V" "$V2" "$H" "$REG" "$PIN" "$bads" <<'PY'
+import socket, subprocess, sys, time
+tr, port, T, view, view2, H, REG, PIN, bads = sys.argv[1:]
+bad = []
+def spawn(name, man):
+    return subprocess.run([tr, "-p", port, "new", name, "--manifest", man], capture_output=True, text=True).stdout.strip()
+def up(p):
+    for i in range(40):
+        try: socket.create_connection(("127.0.0.1", int(p)), timeout=1).close(); return True
+        except OSError: time.sleep(0.25)
+    return False
+def http(method, target, body=b"", at=None, raw=None):
+    c = socket.create_connection(("127.0.0.1", int(at or view)), timeout=5)
+    c.sendall(raw or f"{method} {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+    out = b""; end = time.time() + 2; c.settimeout(0.3)
+    while time.time() < end:
+        try:
+            d = c.recv(65536)
+            if not d: break
+            out += d
+        except socket.timeout: pass
+        except OSError: break
+    c.close(); return out.decode(errors="replace")
+def status(r): return r.split("\r\n", 1)[0]
+def head(r): return r.split("\r\n\r\n", 1)[0].lower()
+def body(r): return r.split("\r\n\r\n", 1)[-1]
+vs = spawn("tree", f"{T}/tree.toml")
+if not vs or not up(view): bad.append("the tree didn't start under its manifest")
+web = lambda n: open(f"{H}/web/{n}").read()
+B = "/personal/f/test"
+r = http("GET", B + "/tree")
+if "308" not in status(r) or f"location: {B}/tree/\r" not in head(r) + "\r": bad.append(f"GET tree: {status(r)!r}, wanted 308 to tree/")
+ID = "ab" * 32
+for t in (B + "/tree/", B + "/tree/" + ID, B + "/tree/" + ID[:8], B + "/tree/" + ID + "?x=1"):
+    r = http("GET", t)
+    if "200" not in status(r) or "content-type: text/html" not in head(r): bad.append(f"GET {t}: {status(r) or 'no answer'}, wanted the page")
+    elif body(r) != web("tree.html"): bad.append(f"GET {t}: not web/tree.html")
+for name, typ in (("tree.js", "text/javascript"), ("tree.css", "text/css")):
+    r = http("GET", B + "/tree/a/" + name)
+    if "200" not in status(r) or f"content-type: {typ}" not in head(r): bad.append(f"GET tree/a/{name}: {status(r)!r}")
+    elif body(r) != web(name): bad.append(f"GET tree/a/{name}: not web/{name}")
+for t in (B + "/tree/", B + "/tree/a/tree.js", B + "/tree/trust"):
+    h = head(http("GET", t))
+    if "content-security-policy: default-src 'none'; script-src 'self'" not in h: bad.append(f"GET {t}: no strict CSP")
+    if "x-content-type-options: nosniff" not in h: bad.append(f"GET {t}: no nosniff")
+if "<script>" in web("tree.html") or 'type="module" src="a/tree.js"' not in web("tree.html"): bad.append("the page's script isn't a/tree.js alone")
+r = http("GET", B + "/tree/trust")
+want = f"registrar {REG}\n" + "".join(f"pinned {p.split(':')[0]} {p.split(':')[1]}\n" for p in PIN.split(","))
+if "200" not in status(r) or "content-type: text/plain" not in head(r): bad.append(f"GET tree/trust: {status(r)!r}")
+elif body(r) != want: bad.append(f"GET tree/trust: {body(r)!r}, wanted {want!r}")
+for t in (B + "/tree/a/x.js", B + "/tree/a/../trust", B + "/tree/a/", B + "/tree/abc", B + "/tree/" + ID + "0",
+          B + "/tree/" + ID.upper(), B + "/treex", B + "/tree/x/y", B + "/tree/a/tree.js/x", B + "/live", "/tree/", "/", B):
+    s = status(http("GET", t))
+    if "404" not in s: bad.append(f"GET {t}: {s or 'no answer'}, wanted 404")
+s = status(http("POST", B + "/tree/", b"x"))
+if "405" not in s: bad.append(f"POST: {s or 'no answer'}, wanted 405")
+s = status(http("GET", "", raw=b"GET " + B.encode() + b"/tree/ HTTP/1.1\r\nX: " + b"a" * 9000))
+if "431" not in s: bad.append(f"a 9000-byte head: {s or 'no answer'}, wanted 431")
+# base /
+spawn("tree-top", f"{T}/tree-top.toml")
+if not up(view2): bad.append("base /: didn't start")
+r = http("GET", "/tree", at=view2)
+if "location: /tree/\r" not in head(r) + "\r": bad.append(f"base /: GET /tree: {head(r)[:120]!r}")
+if body(http("GET", "/tree/" + ID, at=view2)) != web("tree.html"): bad.append("base /: the page")
+r = http("GET", "/tree/trust", at=view2)
+if "200" not in status(r) or body(r) != "": bad.append(f"base /: trust with - and -: {status(r)!r} {body(r)!r}")
+for t in ("//tree/", "/personal/tree/"):
+    if "404" not in status(http("GET", t, at=view2)): bad.append(f"base /: GET {t} isn't 404")
+# malformed args stop the start
+for nb in bads.split():
+    n, p = nb.split(":")
+    spawn(f"tree-bad{n}", f"{T}/bad{n}.toml")
+    time.sleep(1.0)
+    try:
+        socket.create_connection(("127.0.0.1", int(p)), timeout=1).close()
+        bad.append(f"bad{n} started: " + [l for l in open(f"{T}/bad{n}.toml") if l.startswith("initial_state")][0][:200])
+    except OSError: pass
+# it evaluates nothing
+r = subprocess.run([tr, "-p", port, "eval", vs, "(+ 1 2)"], capture_output=True, text=True)
+if r.stdout.strip() == "3": bad.append("the package evaluates forms sent to it")
+for b in bad: print("FAIL", b)
+print("test-tree:", "ok" if not bad else f"{len(bad)} failed")
+sys.exit(1 if bad else 0)
+PY
