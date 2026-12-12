@@ -60,4 +60,6 @@ jobs:
       - name: let the browsers make their sandboxes
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: test-page
+        env:
+          DEBUG: pw:browser
         run: nix develop .#browser -c timeout 900 tests/test-page
