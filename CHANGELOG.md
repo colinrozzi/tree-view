@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.2 (2026-12-13, experiment 0350)
 
 - While a big field is still coming in, the status says how many events have arrived
   ("catching up · 34,000 events"), and an empty tree says it is catching up rather than a bare
