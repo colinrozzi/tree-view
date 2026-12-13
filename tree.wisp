@@ -7,7 +7,7 @@
 ;   GET <base>/tree/, <base>/tree/<id> the page (web/tree.html); <id> is 8 to 64 lowercase hex
 ;   GET <base>/tree/a/<name>           a file the page loads, by exact name (assets.wisp)
 ;   GET <base>/tree/trust              the trust root (TREE.md 5.3): "registrar <key>" and
-;                                      "pinned <name> <key>" lines, from tree-start's args,
+;                                      "pinned <name> <key>" lines, from tree-start's lines,
 ;                                      which the host sets; never read from the field
 ;
 ; Anything else is 404, and any method but GET 405. Every answer closes its connection. A request
@@ -56,27 +56,25 @@
   (define anchor-ok (lambda (s) (if (and (<= 8 (string-len s)) (<= (string-len s) 64)) (hex-ok s 0) 0)))
 
   ; ── the trust root (TREE.md 5.3) ──────────────────────────────────────
-  ; registrars "-" or keys k1,k2; pinned "-" or name:key,... (a name 1-64 of a-z 0-9 . _ -, a key
-  ; 64 lowercase hex) -> the trust text, or "bad" if either is malformed
+  ; one line of it: "registrar <key>" or "pinned <name> <key>" (a name 1-64 of a-z 0-9 . _ -, a key
+  ; 64 lowercase hex) -> the line, or "" if it is malformed. A host gives the lines one start arg
+  ; each (package-start.wisp), since a start arg is at most 256 bytes
   (define name-ok (lambda (s i)
     (if (= i (string-len s)) (if (and (< 0 i) (<= i 64)) 1 0)
       (let (n (s32 (string-ref s i)))
         (if (or (and (<= 97 n) (<= n 122)) (and (<= 48 n) (<= n 57)) (= n 46) (= n 95) (= n 45)) (name-ok s (+ i 1)) 0)))))
-  (define registrar-lines (lambda (ks out)
-    (if (null? ks) out
-      (if (= (key-ok (car ks)) 0) "bad" (registrar-lines (cdr ks) (string-append out "registrar " (car ks) "\n"))))))
-  (define pinned-lines (lambda (ps out)
-    (if (null? ps) out
-      (let (c (string-index (car ps) (string-ref ":" 0) 0))
-        (if (< c 0) "bad"
-          (let (name (substring (car ps) 0 c))
-            (let (k (substring (car ps) (+ c 1) (string-len (car ps))))
-              (if (or (= (name-ok name 0) 0) (= (key-ok k) 0)) "bad"
-                (pinned-lines (cdr ps) (string-append out "pinned " name " " k "\n"))))))))))
-  (define trust-text (lambda (registrars pinned)
-    (let (r (if (string=? registrars "-") "" (registrar-lines (to-cons (split-keep registrars b-comma 0 (list))) "")))
-      (let (p (if (string=? pinned "-") "" (pinned-lines (to-cons (split-keep pinned b-comma 0 (list))) "")))
-        (if (or (string=? r "bad") (string=? p "bad")) "bad" (string-append r p))))))
+  (define trust-line (lambda (l)
+    (let (w (split-keep l b-space 0 (list)))
+      (if (and (= (length w) 2) (string=? (list-get w 0) "registrar") (= (key-ok (list-get w 1)) 1)) l
+        (if (and (= (length w) 3) (string=? (list-get w 0) "pinned") (= (name-ok (list-get w 1) 0) 1) (= (key-ok (list-get w 2)) 1)) l
+          "")))))
+  ; lines (a cons list) -> the trust text, a line each, or "bad" if any is malformed
+  (define trust-text (lambda (lines)
+    (if (null? lines) ""
+      (let (l (trust-line (car lines)))
+        (if (string=? l "") "bad"
+          (let (rest (trust-text (cdr lines)))
+            (if (string=? rest "bad") "bad" (string-append l "\n" rest))))))))
 
   ; ── answers ───────────────────────────────────────────────────────────
   (define done (lambda (cid what) (begin (map-delete! BUF cid) (tcp-close cid) what)))
@@ -137,11 +135,11 @@
                 (answer cid (substring buf 0 (+ h 2)))))))))))
   (define tree-closed (lambda (e) (begin (map-delete! BUF (car e)) "closed")))
 
-  ; addr: where to listen (127.0.0.1:<port>); base: "/" or a path not ending in /; registrars and
-  ; pinned: the trust root (trust-text). A malformed trust root stops the start.
-  (define tree-start (lambda (addr base registrars pinned)
-    (let (tt (trust-text registrars pinned))
-      (if (string=? tt "bad") (error "registrars: - or 64-hex keys k1,k2; pinned: - or name:key,name:key")
+  ; addr: where to listen (127.0.0.1:<port>); base: "/" or a path not ending in /; lines: the trust
+  ; root, a cons list of its lines (trust-text). A malformed line stops the start.
+  (define tree-start (lambda (addr base lines)
+    (let (tt (trust-text lines))
+      (if (string=? tt "bad") (error "trust: each line is 'registrar <64-hex key>' or 'pinned <name> <64-hex key>'")
         (begin
           (vector-set! CONF 0 (if (string=? base "/") "" base))
           (vector-set! CONF 1 tt)

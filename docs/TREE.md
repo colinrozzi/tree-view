@@ -331,16 +331,16 @@ given, never one read from the field (lux). The node doesn't stop a bad `id.key`
 admitted. Since 0276 it keeps only which events are valid. So a reader that took every `id.key`
 at its word would let anyone who could admit one into `id/colin` show as colin.
 
-**The trust root is pinned in config.** tree-view's package gets two args from host, never from the
-field:
+**The trust root is pinned in config.** tree-view's package gets it from host, never from the
+field, as start args: `trust`, how many lines, then `trust-1` .. `trust-<n>`, one line each (a
+start arg is at most 256 bytes, and server2's twelve lines are about 1 KB; v0.1.1):
 
-- `registrars`: the registrar keys (SPEC-id 1, rule 1).
-- `pinned`: `<name> <key>,…`, the current keys of the protected names: colin, tova, the
-  `runner.*` names, github, actions, checks. These change only through colin's phone approval
-  (0195).
+- `registrar <key>`: a registrar key (SPEC-id 1, rule 1).
+- `pinned <name> <key>`: a current key of a protected name: colin, tova, the `runner.*` names,
+  github, actions, checks. These change only through colin's phone approval (0195).
 
-tree-view serves both to the page as `<base>/tree/trust`: plain text, one `registrar <key>` or
-`pinned <name> <key>` per line. When host moves a pin, it deploys a new manifest.
+tree-view serves the lines to the page as `<base>/tree/trust`, as given. When host moves a pin, it
+deploys a new manifest.
 
 **The reader** applies `id.key` and `id.retire` events in admission order (the stream's order,
 SPEC-id 2), never by `time`:
@@ -657,7 +657,7 @@ and the tree is useful read-only.
 |---|---|
 | the pure modules (`event`, `graph`, `ids`, `machines`, `window`, `layout`) | `node --test` on small fields built in the test. Cases from the desktop's history: a late cause (the bug in 2.1), a sequence parent (0344), `main` (0233), a machine nesting three deep (0223), a fold on the path, a ref from a non-owner, an event with a missing parent. Identities (lux), each of which must show "claims", never the name: a first key from a non-registrar, a key added by a stranger, a retired key added again, the last key retired, a pinned name given a new key in `id/`. An href from a non-hex target is never built. Layout: no two cards overlap, the anchor is at x 0, a new event doesn't move existing cards |
 | stream v1 (field-view) | field-view's `tests/test-viewer`: `hello` first in the stream and the snapshot; `reset` for a cursor field-node calls unknown (a fake node), none from the start |
-| tree-view's routes | `tests/test-tree`: `<base>/tree/trust` is exactly the `registrars` and `pinned` args, and a malformed one (or listen, or base) stops the start; the page and its files, their headers; anything else 404, a POST 405, a big head 431; base `/`. CI checks `assets.wisp` matches `web/` |
+| tree-view's routes | `tests/test-tree`: `<base>/tree/trust` is exactly the `trust-<k>` args, and a malformed one, a missing one (or listen, or base) stops the start; the page and its files, their headers; anything else 404, a POST 405, a big head 431; base `/`. CI checks `assets.wisp` matches `web/` |
 | the page in a browser | one end-to-end script (Python and Playwright, as experiment's `check-sessions`; Chromium and WebKit, desktop and phone sizes): a throwaway node, field viewer and tree-view behind one origin, with a generated field; load `/tree/<id>`; anchor, click (the layout doesn't move), open, fold, thread mode, a live event arriving, a `reset`, and nothing in the console |
 | performance | on a generated field of about 40,000 events with a 1,500-message thread (as `check-sessions`): cold build from the cache under 1 s, window and layout under 30 ms, a live event under 20 ms |
 
@@ -675,7 +675,7 @@ As field-view's (0348), for each repo on its own:
    and publishes the wasm, its sha256 and the manifest template.
 3. A colinrozzi/host PR pins each release (URL and sha256 in flake.nix). For tree-view's first:
    a new root child `tree-private` from a reviewed manifest written from `package/tree-view.toml`
-   (listen on loopback, base `/personal`, `registrars` and `pinned`), and a front route sending
+   (listen on loopback, base `/personal`, the `trust` lines), and a front route sending
    `/personal/tree*` to it, behind the login, as `/personal` is. Its VM test checks
    `/personal/tree` is served after the login and refused before. lux reviews, and checks the
    trust args against the keys colin's phone approved; tova merges and deploys (`bin/deploy`).
@@ -696,7 +696,7 @@ After this document is approved, each step is a PR with its tests.
 
 1. **Stream v1 in field-view** (field-view#5): `docs/STREAM.md`, `hello`, `reset` on an unknown
    cursor; test-viewer. **tree-view's package**: `tree.wisp`, `assets.wisp` from `web/`, the
-   routes serving a placeholder page, the `registrars` and `pinned` args and `<base>/tree/trust`;
+   routes serving a placeholder page, the trust root's args and `<base>/tree/trust`;
    test-tree, CI, release.
 2. **The model.** `event.js`, `graph.js`, `ids.js`, `machines.js`, `window.js`, with node tests.
 3. **The layout.** `layout.js` (grow and thread), with node tests.

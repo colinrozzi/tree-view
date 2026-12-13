@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.1 (experiment 0350)
+
+- The trust root comes as one start arg a line: `trust` (how many, 0 to 256), then `trust-1` ..
+  `trust-<n>`, each `registrar <key>` or `pinned <name> <key>`. v0.1.0's `registrars` and `pinned`
+  are gone: a start arg is at most 256 bytes, and server2's ten pinned keys didn't fit in one
+  (host #36's VM test: "arg pinned is over 256 bytes").
+
 ## v0.1.0 (2026-12-12, experiment 0350)
 
 - docs/TREE.md: the tree's design, moved here from field-view#5 where it was reviewed and approved.
