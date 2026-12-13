@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- While a big field is still coming in, the status says how many events have arrived
+  ("catching up · 34,000 events"), and an empty tree says it is catching up rather than a bare
+  Loading (server2, 12-13: a first load there streams the whole shared field).
+
 ## v0.1.1 (experiment 0350)
 
 - The trust root comes as one start arg a line: `trust` (how many, 0 to 256), then `trust-1` ..

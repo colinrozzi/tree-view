@@ -956,17 +956,23 @@ const cardText = (r) => { const d = cardData(r); return d.head.who + ', ' + d.he
 // ── drawing ──────────────────────────────────────────────────────────────
 // full: lay out anew (an anchor, budgets, folds or the mode changed); else put new cards into the
 // layout drawn before, moving none (TREE.md 1). Each drawing is measured as 'render' (tests/test-page)
+// the status, with how much of the field has come while it isn't live yet: a big field's first
+// load can take a while (server2, 12-13), so the page says how far it has got
+function statusText() {
+  const n = F.g.order.length;
+  return S.live || !n ? S.status : S.status + ' · ' + n.toLocaleString('en') + ' events';
+}
 function render(full) {
   const t0 = performance.now();
   try { draw(full); } finally { try { performance.measure('render', { start: t0 }); } catch (e) { /* old browser */ } }
 }
 function draw(full) {
-  statusEl.textContent = S.status;
+  statusEl.textContent = statusText();
   if (!resolve()) {
     P = null;
     plane.replaceChildren(el('p', { class: 'empty' }, S.want
-      ? (S.live ? 'This field has no event ' + S.want + '.' : 'Waiting for ' + S.want + '…')
-      : (S.live ? 'Nothing here yet.' : 'Loading…')));
+      ? (S.live ? 'This field has no event ' + S.want + '.' : 'Waiting for ' + S.want + '…' + (F.g.order.length ? ' (' + F.g.order.length.toLocaleString('en') + ' events so far)' : ''))
+      : (S.live ? 'Nothing here yet.' : F.g.order.length ? 'Catching up: ' + F.g.order.length.toLocaleString('en') + ' events so far. The tree anchors at the newest message once it has one.' : 'Loading…')));
     return;
   }
   W = windowAround(F.g, S.anchor, S.budgets);
@@ -1153,7 +1159,7 @@ fetch(BASE + '/tree/trust', { cache: 'no-store', redirect: 'error' })
     F.ids = createIds(parseTrust(text));
     connect(BASE, {
       events: take,
-      status: (s) => { S.status = s; if (s === 'live') S.live = true; statusEl.textContent = s; if (s === 'live') later(); },
+      status: (s) => { S.status = s; if (s === 'live') S.live = true; statusEl.textContent = statusText(); if (s === 'live') later(); },
       reset: () => {
         F.g = createGraph(); F.ids = createIds(F.ids.trust);
         S.anchor = ''; drawnPos = null; refsSig = ''; refsN = -1;

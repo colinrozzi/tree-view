@@ -21,7 +21,10 @@ REG, COLIN, EVE, TOVA = "a" * 64, "c" * 64, "f" * 64, "e" * 64
 
 class Field:
     """events in admission order, each [id, scope, kind, file], with a seen-chain cursor per event"""
-    def __init__(self, gen=0):
+    def __init__(self, gen=0, slow=False):
+        # slow: as a big field's viewer that is behind (server2, 12-13): an empty snapshot, then the
+        # stream 20 events a page, more 1, half a second apart
+        self.slow = slow
         self.events, self.cursors, self.gen, self.lock = [], [], gen, threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.t = 1_700_000_000_000
@@ -59,7 +62,7 @@ def server(field_ref, port):
             path, _, query = self.path.partition("?")
             q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
             if path == BASE + "/live/snapshot":
-                with f.lock: evs, cur = list(f.events), (f.cursors[-1] if f.cursors else "-")
+                with f.lock: evs, cur = ([], "-") if f.slow else (list(f.events), (f.cursors[-1] if f.cursors else "-"))
                 text = "event: hello\ndata: stream 1\n\n" + "".join(sse_ev(e) for e in evs) + f"event: at\nid: {cur}\ndata: {cur} 1\n\n"
                 return self.send(200, "text/plain; charset=utf-8", text)
             if path == BASE + "/live":
@@ -74,6 +77,10 @@ def server(field_ref, port):
                             w("event: reset\ndata: -\n\n"); self.close_connection = True; return
                         i = 0 if after == "-" else f.cursors.index(after) + 1
                     first = True
+                    while f.slow and field_ref[0] is f and i < len(f.events):
+                        evs = f.events[i:i + 20]; i += len(evs)
+                        w("".join(sse_ev(e) for e in evs) + f"event: at\nid: {f.cursors[i - 1]}\ndata: {f.cursors[i - 1]} {1 if i < len(f.events) else 0}\n\n")
+                        time.sleep(0.5)
                     while field_ref[0] is f:
                         with f.cond:
                             if i >= len(f.events) and not first: f.cond.wait(timeout=2)
@@ -253,6 +260,18 @@ def main():
                 check(not [e for e in errors if "Content Security Policy" in e or "Refused" in e], f"CSP refusals: {errors[:3]}")
                 check(not errors, f"console: {errors[:3]}")
                 ctx.close()
+            b.close()
+        # a viewer that is behind: the page says how far it has got (server2, 12-13)
+        if "chromium" in browsers:
+            f = Field(77, slow=True)
+            for j in range(200): f.add("chat/other", "x.note", COLIN, headers=[("from", "colin")], text=f"old {j}")
+            fr[0] = f
+            b = pw.chromium.launch(); page = b.new_page(viewport={"width": 1280, "height": 900})
+            page.goto(f"{origin}{BASE}/tree/")
+            page.wait_for_timeout(1800)
+            st = page.inner_text("#status"); pl = page.inner_text("#plane")
+            if "catching up · " not in st or " events" not in st: bad.append(f"slow viewer: the status doesn't count: {st!r}")
+            if "Catching up: " not in pl: bad.append(f"slow viewer: the plane doesn't say how far: {pl!r}")
             b.close()
         # timings on a big field, in Chromium (TREE.md 10)
         if "chromium" in browsers:
