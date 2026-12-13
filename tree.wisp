@@ -90,8 +90,13 @@
     (begin
       (tcp-send cid (string-append "HTTP/1.1 " status "\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"))
       (done cid "refused"))))
-  (define asset (lambda (name as)
-    (if (null? as) (list) (if (string=? (car (car as)) name) (car as) (asset name (cdr as))))))
+  ; a file by name: TREE-ASSETS is a list of parts (the bundler's 64 KB a file), each a list of
+  ; (name content-type text)
+  (define asset-in (lambda (name as)
+    (if (null? as) (list) (if (string=? (car (car as)) name) (car as) (asset-in name (cdr as))))))
+  (define asset (lambda (name parts)
+    (if (null? parts) (list)
+      (let (a (asset-in name (car parts))) (if (null? a) (asset name (cdr parts)) a)))))
 
   ; rel: the request's path after <base>, its query dropped
   (define route (lambda (cid rel)

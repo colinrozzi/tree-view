@@ -213,7 +213,8 @@ reading of one tree, not about the event forever.
 ### 4.2 Thread mode (the default under 700 px)
 
 Kept from the desktop (0238, 0246): one column, from the root down to the anchor, then the
-anchor's replies, oldest first. A card whose children are off the column shows `+n` on its edge.
+anchor's replies, oldest first, each followed by its own first reply and that one's, as a chat
+reads (built in step 3). A card whose children are off the column shows `+n` on its edge.
 Opening it inserts that branch in place, indented, up to four levels deep. This is how the tree
 reads on a phone. A toggle in the bar switches modes, and the choice is kept per browser
 (localStorage).
@@ -237,9 +238,9 @@ reads on a phone. A toggle in the bar switches modes, and the choice is kept per
 | ↑ | main parent |
 | ↓ | first child |
 | Enter, o | open |
-| a | anchor here |
+| A (shift) | anchor here (not `a`: 0-9 and a-f are taken by typing an id) |
 | / | find (every word must match who, kind, text or id) |
-| `-` `=` `0` | zoom |
+| `-` `=` | zoom (no `0`, for the same reason; the bar has the zoom buttons) |
 | 8 hex digits typed anywhere | jump to that event, re-anchoring if it's off the plane |
 
 **Dropped from the desktop:**
@@ -352,10 +353,17 @@ SPEC-id 2), never by `time`:
 - A pinned name's keys are exactly its pinned keys. Its `id/` events are ignored, so a protected
   name can't gain a key in the field without a new pin from host.
 
+**What the page checks, and what it doesn't** (lux). The page verifies no signature: it takes
+each event's author key, and the event's bytes, as the viewer serves them. So "who" rests on the
+node's admission check (it verified the signature) and on the viewer being on the page's own origin
+behind the login. What the page adds is the identity check above, which the node keeps only for
+validity.
+
 **What a card shows:**
 
-- `from` as a name only when the author key is a current key of that name (or a key retired by an
-  `id.retire` whose time is later than the event's, as the node's own rule).
+- `from` as a name only when the author key is a current key of that name, or a key retired by an
+  `id.retire` whose time is later than the event's (the node's own rule) and which the stream
+  brought after the event (so a retired key can't backdate into the tree; lux).
 - Otherwise "claims <from>", plus the signer's name if its key belongs to someone.
 
 This replaces the desktop's two scope regexes with the field's own identities. It also fixes the
@@ -523,6 +531,10 @@ framework, no bundler, no minifier, no npm. That's because:
 A small helper, `el(tag, attrs, ...children)`, builds DOM with `textContent` only. It is the only
 way the page makes elements.
 
+Two things the strict CSP rules out, found in step 4: a `style` attribute (positions and indents
+are set through `element.style`, which the CSP allows), and `<select>`, which WebKit draws with an
+inline stylesheet the CSP refuses (the refs list is a `<details>` of buttons instead).
+
 ### 7.2 Modules
 
 | file | what it does | pure? | budget |
@@ -558,7 +570,8 @@ Today page.wisp holds the page's script as a Wisp string, written with no double
 backslashes so it can sit there unescaped. That doesn't scale to 2,500 lines.
 
 So the sources are real files in `web/`. `tools/assets.sh` generates `assets.wisp` from them: one
-string per file, escaped, plus its content type. tree-view's package (`tree.wisp`, bundled with
+string per file, escaped, plus its content type. The bundler takes files of at most 64 KB, so the
+strings are packed into parts, `assets/part-<n>.wisp`, and `assets.wisp` lists them (step 4). tree-view's package (`tree.wisp`, bundled with
 `assets.wisp`) serves:
 
 | path | what |
@@ -670,6 +683,12 @@ As field-view's (0348), for each repo on its own:
 The tree goes only behind the login (`/personal`). A public one at `/tree` would be a second
 instance with base `/` (lux: fine, and every card there reads "claims", since `id/` isn't
 public). That is colin's call, not this ticket's.
+
+**Measured** (step 4, tests/test-page, Chromium on this machine, a generated field of 40,002
+events with a 1,500-message thread, served without compression): the first card 1.1 s after a
+cold load, 0.35 s from the browser's cache; a live event drawn 80 ms after it is admitted (the
+page waits 60 ms to batch events); a drawing (window, cards, layout, DOM) 3-4 ms at the median,
+under 20 ms at most.
 
 ## 12. The steps
 

@@ -53,7 +53,17 @@ test('lux: a retired key added again claims', () => {
   f.add(retire('bob', KEY.bob, KEY.bob2, 3000));
   f.add(key('bob', KEY.bob, KEY.reg));
   assert.deepEqual(whoOf(f.ids, msg('bob', KEY.bob, 5000)), { claims: 'bob', signer: '' });
-  assert.deepEqual(whoOf(f.ids, msg('bob', KEY.bob, 2000)), { name: 'bob' }, 'signed before its retirement, it still counts');
+});
+
+test('a retired key counts only for events before its retirement, in time and in the stream (lux)', () => {
+  const f = field(trust());
+  f.add(key('bob', KEY.bob, KEY.reg));
+  f.add(key('bob', KEY.bob2, KEY.bob));
+  const before = f.add({ scope: 'chat/main', kind: 'msg', author: KEY.bob, time: 2000, headers: [['from', 'bob']] });
+  f.add(retire('bob', KEY.bob, KEY.bob2, 3000));
+  const backdated = f.add({ scope: 'chat/main', kind: 'msg', author: KEY.bob, time: 2500, headers: [['from', 'bob']] });
+  assert.deepEqual(whoOf(f.ids, f.g.byId[before]), { name: 'bob' }, 'signed and admitted before its retirement, it counts');
+  assert.deepEqual(whoOf(f.ids, f.g.byId[backdated]), { claims: 'bob', signer: '' }, 'dated before but admitted after: claims');
 });
 
 test('lux: the last key retired is ignored', () => {

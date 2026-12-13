@@ -1,6 +1,7 @@
-# tree-view's CI, on every pull request and push to main: assets.wisp is what web/ makes, the
-# package builds with nix (the pinned wisp, WISP and flake.nix) and is reproducible, then
-# tests/test-tree against that package on a throwaway daemon.
+# tree-view's CI, on every pull request and push to main: the generated assets are what web/ makes,
+# the page's model passes its node tests, the package builds with nix (the pinned wisp, WISP and
+# flake.nix) and is reproducible, tests/test-tree runs against that package on a throwaway daemon,
+# and tests/test-page runs the page in Chromium and WebKit.
 # pull_request only (never pull_request_target), a read-only token, actions pinned by commit.
 name: ci
 on:
@@ -20,10 +21,11 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: the pinned wisp is the one WISP names
         run: grep -q "releases/download/$(tr -d '[:space:]' < WISP)/theater-repl-linux-x86_64" flake.nix
-      - name: assets.wisp is what tools/assets.sh makes from web/
+      - name: assets.wisp and assets/ are what tools/assets.sh makes from web/
         run: |
-          tools/assets.sh "$RUNNER_TEMP/assets.wisp"
-          cmp assets.wisp "$RUNNER_TEMP/assets.wisp"
+          tools/assets.sh "$RUNNER_TEMP/gen"
+          cmp assets.wisp "$RUNNER_TEMP/gen/assets.wisp"
+          diff -r assets "$RUNNER_TEMP/gen/assets"
       - name: the page's model (tests/test-model, node --test)
         run: nix develop -c tests/test-model
       - name: build, then build again and compare (nix --rebuild fails on any byte that differs)
@@ -43,3 +45,19 @@ jobs:
           name: tree-view
           path: dist/
           if-no-files-found: error
+
+  # the page in Chromium and WebKit, desktop and phone sizes, against a fake viewer speaking stream
+  # v1 (tests/test-page); Playwright and its browsers come from nixpkgs (the flake's browser shell)
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # Ubuntu 24.04 stops unprivileged user namespaces (AppArmor), which the browsers' sandboxes use
+      - name: let the browsers make their sandboxes
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: test-page
+        run: nix develop .#browser -c timeout 900 tests/test-page

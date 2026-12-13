@@ -46,7 +46,7 @@ export function parseEvent(id, scope, kind, file) {
   for (const line of meta.split('\n')) {
     if (line.startsWith('author ')) author = line.slice(7);
     else if (line.startsWith('time ')) time = Number(line.slice(5)) || 0;
-    else if (line.startsWith('parent ')) parents.push(line.slice(7));
+    else if (line.startsWith('parent ')) { const p = line.slice(7); if (isId(p)) parents.push(p); }   // checked here, once (lux)
     else if (line.startsWith('link ')) links.push(line.slice(5));
   }
   const { h, all, text: rest } = headers(body);

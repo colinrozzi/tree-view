@@ -7,3 +7,9 @@
   from `web/` by exact name, and the trust root from its `registrars` and `pinned` args. Its
   manifest grants a listen address and a timer only.
 - Built reproducibly by nix with theater-repl v0.1.88; tests/test-tree; CI and release workflows.
+- The page's model (step 2): events, the graph and main parents, identities from a pinned trust
+  root and refs, machines as cards, the window; tests/test-model.
+- The layout (step 3): grow mode, new cards placed without moving any, folds, thread mode.
+- The page (step 4): the stream client and its IndexedDB cache, the plane (virtual drawing, pipes,
+  zoom, pan), thread mode, the bar (refs, find, show earlier and more), keys, the open panel;
+  tests/test-page in Chromium and WebKit.
