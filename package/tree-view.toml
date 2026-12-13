@@ -6,17 +6,19 @@
 #   @PACKAGE@     where the host put tree-view.wasm
 #   @LISTEN@      where it serves, 127.0.0.1:<port> (the front's route to it: <base>/tree*)
 #   @BASE@        the field's page path, the same as its field viewer's: "/", or e.g. /personal
-#   @REGISTRARS@  the trust root (docs/TREE.md 5.3): the registrar keys, k1,k2, or -
-#   @PINNED@      the protected names' keys, name:key,name:key, or -
+#   @TRUST@       the trust root (docs/TREE.md 5.3): how many lines, then each as its own arg,
+#                 "<n>\narg trust-1 <line>\n...\narg trust-<n> <line>", a line being
+#                 "registrar <key>" or "pinned <name> <key>" ("0" for none). One arg a line: a
+#                 start arg is at most 256 bytes
 #
 # Its grants: self (its own id), a timer (the start file runs from one, v0.1.88: without it the
 # spawn fails "start: no timer"; the tree sets none itself), and tcp listen on its own address
 # only. It connects to nothing, has no filesystem, no keys (it cannot sign), no process, no runtime, no messages: it serves
 # the files built into it and the trust root its manifest gives it.
 name = "tree-view"
-version = "0.1.0"
+version = "0.1.1"
 package = "@PACKAGE@"
-initial_state = "start package-start.wisp\narg listen @LISTEN@\narg base @BASE@\narg registrars @REGISTRARS@\narg pinned @PINNED@"
+initial_state = "start package-start.wisp\narg listen @LISTEN@\narg base @BASE@\narg trust @TRUST@"
 
 # its own id: the start file needs it (without it the start traps after tcp-listen, v0.1.88)
 [[handler]]

@@ -5,11 +5,13 @@
 # - <base>/tree redirects to <base>/tree/; the page at tree/ and tree/<id> (8 to 64 lowercase hex)
 #   is web/tree.html; tree/a/<name> is each .js and .css of web/ by exact name; each with a strict
 #   CSP and nosniff;
-# - tree/trust is exactly the registrars and pinned args, as lines;
+# - tree/trust is exactly the trust-1 .. trust-<n> args, a line each (ten pinned keys and two
+#   registrars, as server2 has: more than one 256-byte start arg could hold);
 # - anything else is 404 (other files, ../, a bad id, a path outside <base>/tree), a POST 405, a
 #   head over 8000 bytes 431;
 # - with base /, the same at /tree/...;
-# - a malformed listen, base, registrars or pinned stops the start: nothing listens;
+# - a malformed listen, base, trust count or trust line, or a missing trust-<k>, stops the start:
+#   nothing listens;
 # - it evaluates nothing sent to it.
 #   tests/test-tree     (THEATER_REPL: wisp v0.1.88 as pinned in WISP; binaryen for package.sh)
 set -u
@@ -19,26 +21,40 @@ T=$(mktemp -d); P=$(free); V=$(free); V2=$(free)
 trap '"$TR" -p "$P" down >/dev/null 2>&1; rm -rf "${T:?}"' EXIT
 PKG=${TREE_PACKAGE:-}
 if [ -z "$PKG" ]; then PKG=$("$H/package.sh" "$T/dist") || { echo "FAIL package.sh"; exit 1; }; fi
-REG=$(printf '1%.0s' $(seq 64)); PIN="colin:$(printf '2%.0s' $(seq 64)),runner.server3:$(printf '3%.0s' $(seq 64))"
-# man OUT LISTEN BASE REGISTRARS PINNED: the template filled in
+k() { printf "$1%.0s" $(seq 64); }
+# the trust lines: two registrars and ten pinned keys, as server2's (more than 256 bytes in all)
+TRUST="registrar $(k 1);registrar $(k 2)"
+for p in colin:a colin:b tova:c prs:d runner.desktop:e runner.desktop:f runner.server3:1 github:2 actions:3 checks:4; do
+  TRUST="$TRUST;pinned ${p%%:*} $(k ${p##*:})"
+done
+# man OUT LISTEN BASE COUNT LINES: the template filled in; LINES are ;-separated, COUNT how many the
+# trust arg says (a COUNT past the lines leaves a trust-<k> out)
 man() {
-  sed -e "s|@PACKAGE@|$(realpath "$PKG")|" -e "s|@LISTEN@|$2|" -e "s|@BASE@|$3|" \
-      -e "s|@REGISTRARS@|$4|" -e "s|@PINNED@|$5|" "$H/package/tree-view.toml" > "$1"
+  python3 -I -c '
+import sys
+pkg, tmpl, out, listen, base, count, lines = sys.argv[1:]
+ls = [l for l in lines.split(";") if l]
+trust = count + "".join("\\narg trust-%d %s" % (i, l) for i, l in enumerate(ls, 1))
+s = open(tmpl).read().replace("@PACKAGE@", pkg).replace("@LISTEN@", listen).replace("@BASE@", base).replace("@TRUST@", trust)
+open(out, "w").write(s)
+' "$(realpath "$PKG")" "$H/package/tree-view.toml" "$@"
 }
-man "$T/tree.toml" "127.0.0.1:$V" /personal/f/test "$REG" "$PIN"
-man "$T/tree-top.toml" "127.0.0.1:$V2" / - -
+man "$T/tree.toml" "127.0.0.1:$V" /personal/f/test 12 "$TRUST"
+man "$T/tree-top.toml" "127.0.0.1:$V2" / 0 ""
 bads=""
-for b in "127.0.0.1:$(free)|/x/|-|-" "127.0.0.1:$(free)|x|-|-" "127.0.0.1:$(free)|/x|abc|-" "127.0.0.1:$(free)|/x|-|colin:$REG," \
-         "127.0.0.1:$(free)|/x|-|Colin:$REG" "127.0.0.1:$(free)|/x|-|colin" "127.0.0.1:$(free)|/x|${REG}0|-" "0.0.0.0:$(free)|/x|-|-"; do
-  IFS='|' read -r l bs r p <<<"$b"; n=$(( $(echo "$bads" | wc -w) + 1 ))
-  man "$T/bad$n.toml" "$l" "$bs" "$r" "$p"; bads="$bads $n:${l##*:}"
+for b in "127.0.0.1:$(free)|/x/|0|" "127.0.0.1:$(free)|x|0|" "0.0.0.0:$(free)|/x|0|" \
+         "127.0.0.1:$(free)|/x|1|registrar abc" "127.0.0.1:$(free)|/x|1|registrar $(k 1)0" "127.0.0.1:$(free)|/x|1|pinned Colin $(k 1)" \
+         "127.0.0.1:$(free)|/x|1|pinned colin" "127.0.0.1:$(free)|/x|1|colin $(k 1)" "127.0.0.1:$(free)|/x|1|pinned colin $(k 1) x" \
+         "127.0.0.1:$(free)|/x|2|registrar $(k 1)" "127.0.0.1:$(free)|/x|x|" "127.0.0.1:$(free)|/x|257|"; do
+  IFS='|' read -r l bs c t <<<"$b"; n=$(( $(echo "$bads" | wc -w) + 1 ))
+  man "$T/bad$n.toml" "$l" "$bs" "$c" "$t"; bads="$bads $n:${l##*:}"
 done
 printf '[filesystem]\nroot = "%s"\n' "$T" > "$T/config.toml"
 "$TR" -p "$P" --config "$T/config.toml" serve > "$T/daemon.log" 2>&1 &
 for i in $(seq 1 40); do "$TR" -p "$P" list >/dev/null 2>&1 && break; sleep 0.25; done
-python3 -I - "$TR" "$P" "$T" "$V" "$V2" "$H" "$REG" "$PIN" "$bads" <<'PY'
+python3 -I - "$TR" "$P" "$T" "$V" "$V2" "$H" "$TRUST" "$bads" <<'PY'
 import socket, subprocess, sys, time
-tr, port, T, view, view2, H, REG, PIN, bads = sys.argv[1:]
+tr, port, T, view, view2, H, TRUST, bads = sys.argv[1:]
 bad = []
 def spawn(name, man):
     return subprocess.run([tr, "-p", port, "new", name, "--manifest", man], capture_output=True, text=True).stdout.strip()
@@ -86,7 +102,7 @@ for t in (B + "/tree/", B + "/tree/a/tree.js", B + "/tree/trust"):
     if "x-content-type-options: nosniff" not in h: bad.append(f"GET {t}: no nosniff")
 if "<script>" in web("tree.html") or 'type="module" src="a/tree.js"' not in web("tree.html"): bad.append("the page's script isn't a/tree.js alone")
 r = http("GET", B + "/tree/trust")
-want = f"registrar {REG}\n" + "".join(f"pinned {p.split(':')[0]} {p.split(':')[1]}\n" for p in PIN.split(","))
+want = "".join(l + "\n" for l in TRUST.split(";"))
 if "200" not in status(r) or "content-type: text/plain" not in head(r): bad.append(f"GET tree/trust: {status(r)!r}")
 elif body(r) != want: bad.append(f"GET tree/trust: {body(r)!r}, wanted {want!r}")
 for t in (B + "/tree/a/x.js", B + "/tree/a/../trust", B + "/tree/a/", B + "/tree/abc", B + "/tree/" + ID + "0",
