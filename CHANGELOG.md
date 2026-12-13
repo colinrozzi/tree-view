@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (experiment 0350)
+
+- Catching up as a peer does (field-view's STREAM.md 2.6, `pull`): from no cursor or the cache's, the
+  page reads the node's pull replies, 16 a request, then the stream for what is new. parsePull reads
+  them by length with bounds (a reply at most 4 MiB, a record at most 1 MiB, exact headers) and keeps
+  only whole replies (lux). A viewer without `pull` is read as before (the snapshot, or the stream).
+  On a 40,000-event field the first card came after 0.25 s, from 1.1 s by the snapshot.
+
 ## v0.1.2 (2026-12-13, experiment 0350)
 
 - While a big field is still coming in, the status says how many events have arrived

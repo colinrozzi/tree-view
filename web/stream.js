@@ -28,6 +28,46 @@ export function splitEv(data) {
   return [head[0], head[1], head[2], nl < 0 ? '' : data.slice(nl + 1)];
 }
 
+// ── pull (STREAM.md 2.6): catching up as a peer does ─────────────────────
+// A body of the node's pull replies, "ok <n>\n" and n bytes of payload, "<cursor> <more>\n" then
+// records "<id> <scope> <kind> <len>\n<file>", read by length with bounds (lux): on anything that
+// isn't exactly that, reading stops, and only the replies parsed whole are kept.
+// bytes (Uint8Array) -> { pages: [{ cursor, more, events: [[id, scope, kind, file]] }], whole: bool }
+export const PULL_REPLY_MAX = 4 * 1024 * 1024, PULL_RECORD_MAX = 1024 * 1024;
+const ascii = new TextDecoder('ascii'), utf8 = new TextDecoder('utf-8');
+const REPLY = /^ok (\d{1,8})$/, PAYLOAD = /^([0-9a-f]{64}|-) ([01])$/, RECORD = /^([0-9a-f]{64}) (\S{1,200}) ([a-z0-9._-]{1,64}) (\d{1,8})$/;
+// the line in b from i, up to its LF (at most max bytes) -> [text, index after the LF], or null
+function line(b, i, end, max) {
+  const stop = Math.min(end, i + max + 1);
+  for (let k = i; k < stop; k++) if (b[k] === 10) return [ascii.decode(b.subarray(i, k)), k + 1];
+  return null;
+}
+export function parsePull(b) {
+  const pages = [];
+  let i = 0;
+  while (i < b.length) {
+    const h = line(b, i, b.length, 16);
+    const m = h && REPLY.exec(h[0]);
+    if (!m || +m[1] > PULL_REPLY_MAX || h[1] + +m[1] > b.length) return { pages, whole: false };
+    const end = h[1] + +m[1];
+    const first = line(b, h[1], end, 70);
+    const pm = first && PAYLOAD.exec(first[0]);
+    if (!pm) return { pages, whole: false };
+    const events = [];
+    let k = first[1];
+    while (k < end) {
+      const r = line(b, k, end, 300);
+      const rm = r && RECORD.exec(r[0]);
+      if (!rm || +rm[4] > PULL_RECORD_MAX || r[1] + +rm[4] > end) return { pages, whole: false };
+      events.push([rm[1], rm[2], rm[3], utf8.decode(b.subarray(r[1], r[1] + +rm[4]))]);
+      k = r[1] + +rm[4];
+    }
+    pages.push({ cursor: pm[1], more: pm[2] === '1', events });
+    i = end;
+  }
+  return { pages, whole: true };
+}
+
 // a hello's data -> true if it is a version this page reads (stream 1, any words after it)
 export function helloOk(data) { const w = data.split(' '); return w[0] === 'stream' && w[1] === '1'; }
 
@@ -148,17 +188,46 @@ export function connect(base, on) {
     on.status('catching up');
     live();
   };
+  // catch up from the cursor as a peer does (STREAM.md 2.6), 16 replies a request, while the node
+  // has more; then the stream for what is new. A viewer without pull (404, or not octet-stream,
+  // as live.wisp's prefix route answers) is read as before: the snapshot from the start, else the
+  // stream from the cursor. -> resolves when it has handed over to the snapshot or the stream
+  const pull = async () => {
+    for (;;) {
+      if (closed) return;
+      let r;
+      try { r = await fetch(base + '/live/pull?after=' + encodeURIComponent(cursor) + '&pages=16', { cache: 'no-store', redirect: 'error' }); }
+      catch (e) { on.status('unavailable'); setTimeout(pull, 5000); return; }
+      if (r.status === 409) { restart(); return; }
+      if (!r.ok || !(r.headers.get('content-type') || '').startsWith('application/octet-stream')) {
+        try { await r.body.cancel(); } catch (e) { /* nothing to cancel */ }
+        if (cursor === '-') snapshot(); else live();
+        return;
+      }
+      const { pages, whole } = parsePull(new Uint8Array(await r.arrayBuffer()));
+      let more = false;
+      for (const p of pages) {
+        if (p.events.length) on.events(p.events);
+        if (p.cursor !== '-') cursor = p.cursor;
+        await cache.add(p.events, cursor);
+        more = p.more;
+      }
+      if (!whole || !pages.length || !more) { live(); return; }
+      on.status('catching up');
+    }
+  };
   // a reset: the cursor isn't on this node's chain any more (STREAM.md 2.4)
   const restart = async () => {
     cursor = '-'; queue = [];
     await cache.clear();
     on.reset();
-    snapshot();
+    pull();
   };
   (async () => {
     const c = await cache.load();
-    if (c) { cursor = c.cursor; on.events(c.events); on.status('catching up'); live(); }
-    else snapshot();
+    if (c) { cursor = c.cursor; on.events(c.events); }
+    on.status(c ? 'catching up' : 'loading');
+    pull();
   })();
   return { close() { closed = true; if (es) es.close(); } };
 }

@@ -21,10 +21,13 @@ REG, COLIN, EVE, TOVA = "a" * 64, "c" * 64, "f" * 64, "e" * 64
 
 class Field:
     """events in admission order, each [id, scope, kind, file], with a seen-chain cursor per event"""
-    def __init__(self, gen=0, slow=False):
+    def __init__(self, gen=0, slow=False, pull=True):
         # slow: as a big field's viewer that is behind (server2, 12-13): an empty snapshot, then the
         # stream 20 events a page, more 1, half a second apart
         self.slow = slow
+        # pull: the viewer answers /live/pull (STREAM.md 2.6); without it, 404, as field-view v0.1.1
+        self.pull = pull
+        self.asked = {"pull": 0, "snapshot": 0}
         self.events, self.cursors, self.gen, self.lock = [], [], gen, threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.t = 1_700_000_000_000
@@ -61,9 +64,31 @@ def server(field_ref, port):
             f = field_ref[0]
             path, _, query = self.path.partition("?")
             q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+            if path == BASE + "/live/pull":
+                if not f.pull: return self.send(404, "text/plain", "")
+                f.asked["pull"] += 1
+                after, pages = q.get("after", "-"), max(1, min(16, int(q.get("pages", "1") or 1)))
+                with f.lock:
+                    if after != "-" and after not in f.cursors:
+                        return self.send(409, "text/plain; charset=utf-8", "err 14\nunknown cursor")
+                    i = 0 if after == "-" else f.cursors.index(after) + 1
+                    evs, curs = list(f.events), list(f.cursors)
+                per = 20 if f.slow else 64
+                body = b""
+                for _ in range(1 if f.slow else pages):
+                    page = evs[i:i + per]; i += len(page)
+                    cur = curs[i - 1] if i else (after if after != "-" else "-")
+                    more = 1 if i < len(evs) else 0
+                    recs = b"".join(f"{e[0]} {e[1]} {e[2]} {len(e[3].encode())}\n".encode() + e[3].encode() for e in page)
+                    payload = f"{cur} {more}\n".encode() + recs
+                    body += f"ok {len(payload)}\n".encode() + payload
+                    if not more: break
+                if f.slow: time.sleep(0.5)
+                return self.send(200, "application/octet-stream", body)
             if path == BASE + "/live/snapshot":
+                f.asked["snapshot"] += 1
                 with f.lock: evs, cur = ([], "-") if f.slow else (list(f.events), (f.cursors[-1] if f.cursors else "-"))
-                text = "event: hello\ndata: stream 1\n\n" + "".join(sse_ev(e) for e in evs) + f"event: at\nid: {cur}\ndata: {cur} 1\n\n"
+                text = "event: hello\ndata: stream 1" + (" pull" if f.pull else "") + "\n\n" + "".join(sse_ev(e) for e in evs) + f"event: at\nid: {cur}\ndata: {cur} 1\n\n"
                 return self.send(200, "text/plain; charset=utf-8", text)
             if path == BASE + "/live":
                 after = self.headers.get("Last-Event-ID") or q.get("after", "-")
@@ -71,7 +96,7 @@ def server(field_ref, port):
                 def w(s):
                     self.wfile.write(s.encode()); self.wfile.flush()
                 try:
-                    w(": hello\n\nevent: hello\ndata: stream 1\n\n")
+                    w(": hello\n\nevent: hello\ndata: stream 1" + (" pull" if f.pull else "") + "\n\n")
                     with f.lock:
                         if after != "-" and after not in f.cursors:
                             w("event: reset\ndata: -\n\n"); self.close_connection = True; return
@@ -180,6 +205,7 @@ def main():
                     return cond
                 page.goto(f"{origin}{BASE}/tree/{ids['a']}")
                 check(wait_live(page), "never went live: " + page.inner_text("#status"))
+                check(fr[0].asked["pull"] >= 1 and fr[0].asked["snapshot"] == 0, f"a cold load didn't catch up by pull: {fr[0].asked}")
                 page.wait_for_timeout(300)
                 mode = "thread" if size["width"] < 700 else "grow"
                 check(page.get_attribute("#plane", "class") == mode, f"default mode isn't {mode}")
@@ -258,8 +284,20 @@ def main():
                 except Exception: pass
                 check(wait_live(page) and card(ids["a"]).count() == 1, "after a reset, the page didn't start over: " + page.inner_text("#status"))
                 check(not [e for e in errors if "Content Security Policy" in e or "Refused" in e], f"CSP refusals: {errors[:3]}")
+                # the reset step's 409 (a cursor the viewer doesn't know) is logged by the browser, as expected
+                errors = [e for e in errors if "status of 409" not in e]
                 check(not errors, f"console: {errors[:3]}")
                 ctx.close()
+            b.close()
+        # a viewer without pull (field-view v0.1.1): the page reads the snapshot instead
+        if "chromium" in browsers:
+            f, nids = small_field(gen=55)
+            f.pull = False
+            fr[0] = f
+            b = pw.chromium.launch(); page = b.new_page(viewport={"width": 1280, "height": 900})
+            page.goto(f"{origin}{BASE}/tree/{nids['a']}")
+            if not wait_live(page) or page.locator(f".card[data-id='{nids['a']}']").count() != 1: bad.append(f"without pull: the page didn't load from the snapshot: {page.inner_text('#status')!r}")
+            if f.asked["snapshot"] < 1: bad.append(f"without pull: no snapshot read: {f.asked}")
             b.close()
         # a viewer that is behind: the page says how far it has got (server2, 12-13)
         if "chromium" in browsers:

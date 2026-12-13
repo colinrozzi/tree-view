@@ -487,6 +487,12 @@ it holds.
 
 ### 6.4 The page's side: a cache, so the snapshot is rare
 
+**Since 12-13 (server2):** a first load of the whole shared field (about 132,000 events) through the
+snapshot took the viewer tens of minutes. The page now catches up as a peer does (field-view's
+STREAM.md 2.6, `pull`): the node's pull replies, 16 a request, from its cursor (none, or the
+cache's), then the stream for what is new; with a viewer that has no `pull` it reads the snapshot as
+below. What follows is the design as first written.
+
 The desktop's snapshot is about 30 MB of SSE for about 40,000 events (0227). The front on server2
 does not compress it, so on a phone it is slow, and it is used only:
 
