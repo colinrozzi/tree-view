@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (experiment 0350)
+## v0.1.3 (2026-12-13, experiment 0350)
 
 - Catching up as a peer does (field-view's STREAM.md 2.6, `pull`): from no cursor or the cache's, the
   page reads the node's pull replies, 16 a request, then the stream for what is new. parsePull reads
