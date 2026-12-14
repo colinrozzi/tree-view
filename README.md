@@ -40,5 +40,14 @@ published sha256). The same sources give the same bytes: CI builds twice and com
 (`.github/workflows/release.yml`); `nix build github:colinrozzi/tree-view/vX.Y.Z#tree-view`
 rebuilds one.
 
+**Main builds** (experiment 0354): after `ci` passes on a push to main, `.github/workflows/publish.yml`
+builds `tree-view.wasm` from that commit the same way (twice, compared) and publishes it as
+`tree-view-<commit>.wasm` (the full 40-hex commit) in the standing prerelease `main-builds`, never
+replacing one. Its asset `latest` is one line, `<commit> tree-view.wasm <sha256>`, for the newest
+build; it moves only forward (to a commit that has the current one as an ancestor), so runs
+finishing out of order can't move it back. The newest 30 builds are kept. server2's deployer
+reads `latest` and deploys from it (colinrozzi/host, docs/0354-deployer.md), so a merge to main
+ships. `nix build github:colinrozzi/tree-view/<commit>#tree-view` rebuilds one. Tags stay for milestones.
+
 **On a host**, the front routes `<base>/tree*` here and `<base>/live*` to the field viewer, behind
 the same login, so the page and its stream share one origin.
