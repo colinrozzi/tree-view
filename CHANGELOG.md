@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (experiment 0350, step 5)
+
+- The ticket reader (web/tickets.js): a ticket card shows its counted number, status, agent, pr and
+  note, by the desktop's rules, with "who" the name verified against id/; a step that doesn't count
+  is shown as ignored, with why. web/sha256.js gives the genesis check (sm1 id) synchronously.
+
 ## v0.1.3 (2026-12-13, experiment 0350)
 
 - Catching up as a peer does (field-view's STREAM.md 2.6, `pull`): from no cursor or the cache's, the

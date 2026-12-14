@@ -9,6 +9,7 @@ import { parseEvent, isId } from './event.js';
 import { createGraph, addEvent } from './graph.js';
 import { parseTrust, createIds, idEvent, refEvent, whoOf, refList, refTitle } from './ids.js';
 import { machineKey, contract, genericCard } from './machines.js';
+import { createTicketIndex, readTicket } from './tickets.js';
 import { windowAround, budgetsFrom, budgetsQuery, BUDGETS } from './window.js';
 import { cardTree, visible, growLayout, growInto, threadLayout, pipes } from './layout.js';
 import { connect } from './stream.js';
@@ -45,6 +46,8 @@ const S = {
 };
 // the field: the graph and the identities (their trust root comes first, from <base>/tree/trust)
 const F = { g: createGraph(), ids: createIds(parseTrust('')) };
+// the ticket reader's index, grown with the field (a reset starts it again)
+let TIX = createTicketIndex();
 // the last drawing: its layout (kept so live events move nothing) and what it was drawn from
 let drawnKey = '', drawnPos = null, T = null, W = null, Cn = null, shown = new Set();
 
@@ -126,6 +129,21 @@ function cardData(r) {
     id: r, refs, extra: (T.others[r] || []).length, folded: S.folds.has(r),
     kids: (T.kids[r] || []).length, out: W.out.has(r), off: 0,
   };
+  // a ticket: its counted state, from the ticket reader (TREE.md 5.2, layer 2); its steps that didn't
+  // count say why. Other machines: the generic card, each step's claims
+  const tm = /^sm\\/ticket\\/([0-9a-f]{64})$/.exec(key || '');
+  const tk = tm && readTicket(TIX, F.g, F.ids, tm[1]);
+  if (tk) {
+    const nested = (Cn.inner[r] || []).length;
+    const st = tk.state;
+    const steps = tk.steps.slice(-2).reverse().map((s) => (s.counted ? '' : 'ignored: ') + (s.ev.h.key || s.ev.kind) + ' ' + (s.ev.h.value || '').trim() + ' · ' +
+      whoText(whoOf(F.ids, s.ev)) + (s.counted ? '' : ' (' + s.why + ')'));
+    return Object.assign(base, {
+      machine: true,
+      head: { who: 'ticket ' + (tk.n || tk.id.slice(0, 8)), verified: true, kind: st.status + (st.agent ? ' · ' + st.agent : '') + (nested ? ' · ' + nested + ' inside' : ''), time: F.g.byId[members[members.length - 1]].time },
+      lines: [tk.title || '(no title)', [st.pr && 'PR ' + st.pr, st.note && 'note ' + st.note, !tk.n && tk.claimedN && 'claims n ' + tk.claimedN].filter(Boolean).join(' · ')].filter(Boolean).concat(steps),
+    });
+  }
   if (key) {
     const card = genericCard(F.g, key, Cn.own[r] || [r], (x) => whoOf(F.ids, x));
     const nested = (Cn.inner[r] || []).length;
@@ -355,7 +373,7 @@ fetch(BASE + '/tree/trust', { cache: 'no-store', redirect: 'error' })
       events: take,
       status: (s) => { S.status = s; if (s === 'live') S.live = true; statusEl.textContent = statusText(); if (s === 'live') later(); },
       reset: () => {
-        F.g = createGraph(); F.ids = createIds(F.ids.trust);
+        F.g = createGraph(); F.ids = createIds(F.ids.trust); TIX = createTicketIndex();
         S.anchor = ''; drawnPos = null; refsSig = ''; refsN = -1;
         render(true);
       },

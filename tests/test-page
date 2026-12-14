@@ -150,8 +150,12 @@ def small_field(gen=0):
     side = f.add("chat/main", "msg", COLIN, [root], [("from", "colin")], "a side branch")
     forged = f.add("chat/main", "msg", EVE, [a], [("from", "colin")], "eve, signing as colin")
     xss = f.add("chat/main", "msg", COLIN, [a], [("from", "colin")], '<img src=x onerror="window.pwned=1"> </div><script>window.pwned=2</script>')
-    t0 = f.add("sm/ticket/" + "1" * 64, "sm.new", TOVA, [a], [("from", "tova"), ("cause", a), ("title", "build the tree")])
-    f.add("sm/ticket/" + "1" * 64, "ticket.set", TOVA, [t0], [("from", "tova"), ("status", "review")])
+    # a ticket as the ticket reader counts one: its id from its author and nonce, steps by key and value
+    nonce = "ab" * 16
+    tid = hashlib.sha256(f"sm1\nticket\n{TOVA}\n{nonce}\n".encode()).hexdigest()
+    t0 = f.add("sm/ticket/" + tid, "sm.new", TOVA, [a], [("from", "tova"), ("cause", a), ("kind", "ticket"), ("nonce", nonce), ("n", "0350"), ("title", "build the tree")])
+    t1 = f.add("sm/ticket/" + tid, "ticket.set", TOVA, [t0], [("from", "tova"), ("key", "status"), ("value", "review")])
+    f.add("sm/ticket/" + tid, "ticket.set", EVE, [t1], [("from", "tova"), ("key", "status"), ("value", "done")])
     f.add("ref/shared", "ref.set", EVE, headers=[("from", "eve"), ("name", "t0350"), ("target", a)])
     return f, dict(root=root, a=a, kids=kids, side=side, forged=forged, xss=xss, t0=t0)
 
@@ -227,6 +231,10 @@ def main():
                 check(page.evaluate("window.pwned") is None and page.locator(".card img, .card script").count() == 0, "event text became markup")
                 # the machine: one card for the ticket
                 check(page.locator(".card.machine").count() == 1, "the ticket isn't one card")
+                # the ticket reader: its number and counted status; eve's step claiming tova doesn't count
+                mc = page.locator(".card.machine").inner_text()
+                check("ticket 0350" in mc and "review" in mc and "build the tree" in mc, f"the ticket card isn't counted state: {mc!r}")
+                check("ignored: status done" in mc and "claims tova" in mc, f"the forged step isn't marked ignored: {mc!r}")
                 # refs
                 check("t0350" in reveal(ids["a"]).inner_text(), "the ref's tag isn't on its card")
                 page.click("#refs-menu summary")

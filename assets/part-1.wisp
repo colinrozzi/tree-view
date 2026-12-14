@@ -564,6 +564,55 @@ export function genericCard(g, key, ownIds, who) {
   };
 }
 ")
+    (list "sha256.js" "text/javascript" "// sha256.js: SHA-256 of a string (its UTF-8 bytes) -> 64 lowercase hex, synchronously. The readers
+// need it for a machine's id (TREE.md 5.2): the browser's own is asynchronous, which a pure reader
+// can't wait on. Plain FIPS 180-4; checked against node's crypto in tests/model/readers.test.js.
+const K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const enc = new TextEncoder();
+const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+export function sha256(text) {
+  const data = enc.encode(text);
+  const len = data.length;
+  // the message, a 1 bit, zeros, and its length in bits as 64 bits, to a multiple of 64 bytes
+  const total = Math.ceil((len + 9) / 64) * 64;
+  const m = new Uint8Array(total);
+  m.set(data);
+  m[len] = 0x80;
+  const bits = len * 8;
+  const dv = new DataView(m.buffer);
+  dv.setUint32(total - 8, Math.floor(bits / 0x100000000));
+  dv.setUint32(total - 4, bits >>> 0);
+  const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const w = new Uint32Array(64);
+  for (let off = 0; off < total; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+    h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0; h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
+  }
+  return [...h].map((x) => x.toString(16).padStart(8, '0')).join('');
+}
+")
     (list "stream.js" "text/javascript" "// stream.js: a field viewer's stream, read (field-view's docs/STREAM.md, stream v1), and kept in
 // the browser so a reload streams on from its cursor instead of reading the snapshot again
 // (docs/TREE.md 6.4). The parsers are pure; connect() holds the one connection.
@@ -796,6 +845,94 @@ export function connect(base, on) {
     pull();
   })();
   return { close() { closed = true; if (es) es.close(); } };
+}
+")
+    (list "tickets.js" "text/javascript" "// tickets.js: the ticket reader (TREE.md 5.2, layer 2): a ticket machine's counted state, as the
+// desktop's (experiment chat.js ticketMachines) counts it, with one change: \"who\" is the name
+// ids.js verified against id/ (5.3), never the from header. Pure; an index grown with the field.
+//
+// A ticket is the events of sm/ticket/<id>, in admission order:
+// - its genesis: sm.new with headers kind ticket and nonce (32+ hex), and <id> =
+//   sha256(\"sm1\\nticket\\n<author>\\n<nonce>\\n\"), so nobody can make an event the genesis of someone
+//   else's id. A retried genesis (same author and nonce) joins the chain.
+// - its number n counts only when the genesis is from staff, and only the first ticket to claim n;
+// - ticket.set steps with a parent on the ticket's chain, key status | agent | pr | note:
+//   status one of T_STATUSES; agent set only by the owner or staff; any other key by the owner,
+//   staff, the current agent, or github setting status done for the ticket's pr.
+import { sha256 } from './sha256.js';
+import { whoOf } from './ids.js';
+
+export const TICKET_STAFF = ['tova', 'colin'];
+export const T_STATUSES = ['open', 'assigned', 'working', 'review', 'done', 'dropped'];
+const SCOPE = /^sm\\/ticket\\/([0-9a-f]{64})$/;
+
+// an index of the ticket events, grown with the field: { n: events seen, by: { id -> [ev] } }
+export function createTicketIndex() { return { n: 0, by: {}, numbers: null, numbersAt: -1 }; }
+function grow(ix, g) {
+  for (; ix.n < g.order.length; ix.n++) {
+    const e = g.byId[g.order[ix.n]];
+    const m = SCOPE.exec(e.scope);
+    if (m) (ix.by[m[1]] || (ix.by[m[1]] = [])).push(e);
+  }
+}
+const nameOf = (ids, e) => whoOf(ids, e).name || '';
+// a genesis that is one: its id is sha256 of its author and nonce
+function genesisOk(id, e) {
+  return e.kind === 'sm.new' && e.h.kind === 'ticket' && /^[0-9a-f]{32,}$/.test(e.h.nonce || '') && /^[0-9a-f]{64}$/.test(e.author) &&
+    sha256('sm1\\nticket\\n' + e.author + '\\n' + e.h.nonce + '\\n') === id;
+}
+// which ticket holds each number: the first counted genesis to claim it, in admission order
+function numbers(ix, g, ids) {
+  if (ix.numbersAt === ix.n) return ix.numbers;
+  const firsts = [];
+  for (const id in ix.by) { const gen = ix.by[id].find((e) => genesisOk(id, e)); if (gen) firsts.push([id, gen]); }
+  firsts.sort((a, b) => a[1].at - b[1].at);
+  const held = {};
+  for (const [id, gen] of firsts) {
+    const n = /^\\d{1,6}$/.test(gen.h.n || '') ? String(+gen.h.n).padStart(4, '0') : '';
+    if (n && TICKET_STAFF.includes(nameOf(ids, gen)) && !held[n]) held[n] = id;
+  }
+  ix.numbers = held; ix.numbersAt = ix.n;
+  return held;
+}
+
+// ticket id -> null (no valid genesis held), or { id, n, claimedN, title, repo, owner, state:
+// { status, agent, pr, note }, steps: [{ ev, counted, why }] } (steps: every ticket.set, in order)
+export function readTicket(ix, g, ids, id) {
+  grow(ix, g);
+  const evs = ix.by[id] || [];
+  const gen = evs.find((e) => genesisOk(id, e));
+  if (!gen) return null;
+  const held = numbers(ix, g, ids);
+  const claimed = /^\\d{1,6}$/.test(gen.h.n || '') ? String(+gen.h.n).padStart(4, '0') : '';
+  const owner = nameOf(ids, gen);
+  const t = {
+    id, n: claimed && held[claimed] === id ? claimed : '', claimedN: claimed, title: gen.h.title || '', repo: gen.h.repo || '',
+    owner, state: { status: 'open', agent: '', pr: '', note: '' }, steps: [],
+  };
+  const chain = new Set([gen.id]);
+  for (const e of evs) {
+    if (e.at < gen.at) continue;
+    if (e.kind === 'sm.new') { if (e.author === gen.author && e.h.nonce === gen.h.nonce) chain.add(e.id); continue; }
+    if (e.kind !== 'ticket.set') continue;
+    const step = (counted, why) => t.steps.push({ ev: e, counted, why });
+    if (!e.parents.some((p) => chain.has(p))) { step(false, \"none of its parents is this ticket's\"); continue; }
+    const k = e.h.key || '', v = (e.h.value || e.text).trim(), who = nameOf(ids, e);
+    const staff = !!who && (who === owner || TICKET_STAFF.includes(who));
+    let why = '';
+    if (!['status', 'agent', 'pr', 'note'].includes(k)) why = 'not a ticket key';
+    else if (k === 'status' && !T_STATUSES.includes(v)) why = 'not a status';
+    else if (k === 'agent') { if (!staff) why = 'only the owner, tova or colin assign it'; }
+    else if (!staff && !(t.state.agent && who === t.state.agent) &&
+             !(who === 'github' && k === 'status' && v === 'done' && t.state.pr && e.h.pr === t.state.pr)) {
+      why = who ? 'from ' + who + ', not the owner, its agent, tova or colin' : 'from no verified name';
+    }
+    if (why) { step(false, why); continue; }
+    chain.add(e.id);
+    t.state[k] = v;
+    step(true, '');
+  }
+  return t;
 }
 ")
     (list "tree.css" "text/css" ":root {
