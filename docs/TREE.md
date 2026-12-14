@@ -317,6 +317,13 @@ drift. So the card is in two layers:
    the steps into a counted state, with that kind's trust rules, in one small module with its own
    tests. The card then shows the counted state on top, with the claims list under it.
 
+   **The ticket reader** (step 5, web/tickets.js) is the first: a ticket's number, title and counted
+   status, agent, pr and note, by the desktop's rules (chat.js ticketMachines) with "who" the name
+   verified against `id/` (5.3), never the `from` header; a step that doesn't count says why on the
+   card. Its genesis is checked as the desktop checks it: the machine's id is
+   sha256(`sm1\nticket\n<author>\n<nonce>\n`), in web/sha256.js (synchronous, so the reader stays
+   pure). PR and deploy readers follow the same shape.
+
    A reader belongs next to its spec. Ideally the desktop and field-view load the same file, but
    that waits for the desktop to switch (section 6.5).
 
