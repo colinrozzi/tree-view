@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { windowAround } from '../../web/window.js';
 import { contract } from '../../web/machines.js';
-import { cardTree, visible, growLayout, growInto, threadLayout, pipes } from '../../web/layout.js';
+import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency } from '../../web/layout.js';
 import { field } from './field.js';
 
 // a seeded random field: n messages, each answering a random earlier one (or starting a root, once)
@@ -147,4 +147,32 @@ test('a 12,000-card window lays out in well under a second', () => {
   const ms = performance.now() - t0;
   assert.equal(pos.size, shown.size);
   assert.ok(ms < 1000, `${ms} ms`);
+});
+
+test('recency ranks cards by the stream order, not the time they claim, and spans 0..1', () => {
+  const f = field();
+  const root = f.add({ scope: 'chat/main', kind: 'msg', time: 5000 });
+  const a = f.add({ scope: 'chat/main', kind: 'msg', parents: [root], time: 6000 });
+  // admitted last, but claims a time before everything: still the newest
+  const back = f.add({ scope: 'chat/main', kind: 'msg', parents: [a], time: 1 });
+  const w = windowAround(f.g, root);
+  const c = contract(f.g, w.ids);
+  const h = recency(f.g, c, [back, a, root]);
+  assert.equal(h.get(root), 0);
+  assert.equal(h.get(a), 0.5);
+  assert.equal(h.get(back), 1);
+  assert.equal(recency(f.g, c, [a]).get(a), 1);
+});
+
+test('a machine card is as recent as its newest step', () => {
+  const f = field();
+  const root = f.add({ scope: 'chat/main', kind: 'msg' });
+  const sm = 'sm/ticket/' + 'ab'.repeat(32);
+  const gen = f.add({ scope: sm, kind: 'sm.new', parents: [root] });
+  const m = f.add({ scope: 'chat/main', kind: 'msg', parents: [root] });
+  f.add({ scope: sm, kind: 'sm.step', parents: [gen] });
+  const w = windowAround(f.g, root);
+  const c = contract(f.g, w.ids);
+  const h = recency(f.g, c, [root, gen, m]);
+  assert.deepEqual([h.get(root), h.get(m), h.get(gen)], [0, 0.5, 1]);
 });

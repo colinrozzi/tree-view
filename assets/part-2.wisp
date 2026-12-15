@@ -11,7 +11,7 @@ import { parseTrust, createIds, idEvent, refEvent, whoOf, refList, refTitle } fr
 import { machineKey, contract, genericCard } from './machines.js';
 import { createTicketIndex, readTicket } from './tickets.js';
 import { windowAround, budgetsFrom, budgetsQuery, BUDGETS } from './window.js';
-import { cardTree, visible, growLayout, growInto, threadLayout, pipes } from './layout.js';
+import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency } from './layout.js';
 import { connect } from './stream.js';
 import { el, createPlane, drawThread, whoText } from './view.js';
 
@@ -194,6 +194,7 @@ function draw(full) {
   shown = visible(T, S.folds, cur);
   const cards = new Map();
   for (const r of shown) cards.set(r, cardData(r));
+  for (const [r, h] of recency(F.g, Cn, shown)) cards.get(r).heat = h;
   $('more-up').hidden = !W.moreUp;
   $('more-down').hidden = !W.moreDown;
   refsBar();
@@ -404,6 +405,7 @@ const svg = (tag, attrs) => { const e = document.createElementNS(SVG, tag); for 
 export const CARD = { w: 300, h: 148, gx: 36, gy: 52, pad: 80 };
 const UX = CARD.w + CARD.gx, UY = CARD.h + CARD.gy;
 const MARGIN = 600;   // px around the viewport whose cards are drawn too
+const OV = 0.4;       // below this zoom a card's text can't be read: it is drawn as its heat instead
 
 // relative time: 40s, 3m, 2h, 5d, or the date
 export function ago(ms, now = Date.now()) {
@@ -435,10 +437,13 @@ export function cardEl(d, act) {
     el('span', { class: 'grow' }),
     d.kids ? el('button', { type: 'button', class: 'fold', 'aria-expanded': d.folded ? 'false' : 'true', title: d.folded ? 'unfold' : 'fold', onclick: (e) => { e.stopPropagation(); act.fold(d.id); } }, d.folded ? '▸ ' + d.kids : '▾') : null,
     d.off ? el('button', { type: 'button', class: 'off', title: 'branches off this column', onclick: (e) => { e.stopPropagation(); act.openBranch(d.id); } }, '+' + d.off) : null);
-  return el('article', {
+  const c = el('article', {
     class: 'card' + (d.machine ? ' machine' : ''), 'data-id': d.id, tabindex: '-1',
     onclick: () => act.current(d.id), ondblclick: () => act.anchor(d.id),
   }, head, el('div', { class: 'body' }, d.lines.map((l) => el('div', { class: 'line' }, l))), foot);
+  // how recent it is (layout.js's recency), which colours it when zoomed out (tree.css, .ov)
+  if (d.heat !== undefined) c.style.setProperty('--heat', d.heat.toFixed(3));
+  return c;
 }
 
 // the plane: grow mode. host: the scrolling element. -> { draw(pos, cards, pipes, keep), zoom(z),
@@ -474,7 +479,7 @@ export function createPlane(host, act) {
       const [x, y] = px(id);
       e.style.transform = `translate(${x}px, ${y}px)`;
       e.classList.toggle('current', id === cur);
-      e.classList.toggle('ov', z < 0.4);
+      e.classList.toggle('ov', z < OV);
     }
     // the pipes whose ends are near the viewport: down from the parent's bottom, across in the gap
     // above the child, down into its top; dashed ones the same

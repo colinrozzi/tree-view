@@ -274,6 +274,29 @@ def main():
                     fold.click(); page.wait_for_timeout(150)
                     check(page.locator(".card", has_text="deeper").count() == 0, "fold didn't hide the reply below")
                     card(ids["kids"][0]).locator("button.fold").click(); page.wait_for_timeout(150)
+                # zoomed out, a card is its recency (0357): the newest drawn is the brightest, the oldest
+                # nearest the background, in light and dark; zoomed in, cards are as before
+                for _ in range(5): page.click("#zoom-out")
+                page.wait_for_timeout(200)
+                heats = """() => { const lum = (s) => { const [r, g, b] = s.match(/[0-9.]+/g).map(Number).map((v) => v / 255);
+                  return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+                  const bg = lum(getComputedStyle(document.body).backgroundColor);
+                  return [...document.querySelectorAll('#plane .card')].map((c) => [c.dataset.id, c.classList.contains('ov'),
+                    Number(c.style.getPropertyValue('--heat')), Math.abs(lum(getComputedStyle(c).backgroundColor) - bg), getComputedStyle(c).backgroundColor, c.classList.contains('machine')]); }"""
+                for scheme in ("light", "dark"):
+                    page.emulate_media(color_scheme=scheme); page.wait_for_timeout(100)
+                    hs = page.evaluate(heats)
+                    check(len(hs) >= 5 and all(h[1] for h in hs), f"{scheme}: zoomed out, cards aren't drawn as heat: {hs[:3]}")
+                    lo, hi = min(hs, key=lambda h: h[2]), max(hs, key=lambda h: h[2])
+                    check(hi[2] - lo[2] > 0.5 and hi[4] != lo[4], f"{scheme}: no gradient between oldest and newest: {lo} {hi}")
+                    check(hi[3] > lo[3] + 0.15, f"{scheme}: the newest card doesn't stand out from the page more than the oldest: {lo} {hi}")
+                page.emulate_media(color_scheme="light")
+                check(reveal(live).get_attribute("style") and "--heat: 1.000" in reveal(live).get_attribute("style"), "the live event, admitted last, isn't the newest")
+                for _ in range(5): page.click("#zoom-in")
+                page.wait_for_timeout(200)
+                hs = page.evaluate(heats)
+                check(hs and not any(h[1] for h in hs) and len({h[4] for h in hs if not h[5]}) == 1,
+                      f"zoomed in, cards aren't as before: {[(h[1], h[4]) for h in hs][:4]}")
                 # thread mode
                 page.click("#mode"); page.wait_for_timeout(200)
                 check(page.locator("ol.thread .card").count() >= 5, "thread mode isn't a column")

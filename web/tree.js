@@ -7,7 +7,7 @@ import { parseTrust, createIds, idEvent, refEvent, whoOf, refList, refTitle } fr
 import { machineKey, contract, genericCard } from './machines.js';
 import { createTicketIndex, readTicket } from './tickets.js';
 import { windowAround, budgetsFrom, budgetsQuery, BUDGETS } from './window.js';
-import { cardTree, visible, growLayout, growInto, threadLayout, pipes } from './layout.js';
+import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency } from './layout.js';
 import { connect } from './stream.js';
 import { el, createPlane, drawThread, whoText } from './view.js';
 
@@ -190,6 +190,7 @@ function draw(full) {
   shown = visible(T, S.folds, cur);
   const cards = new Map();
   for (const r of shown) cards.set(r, cardData(r));
+  for (const [r, h] of recency(F.g, Cn, shown)) cards.get(r).heat = h;
   $('more-up').hidden = !W.moreUp;
   $('more-down').hidden = !W.moreDown;
   refsBar();
