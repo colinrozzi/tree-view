@@ -50,6 +50,14 @@ button:focus-visible, summary:focus-visible, input:focus-visible, .card:focus-vi
 .card .mark { color: var(--muted); }
 .card .fold, .card .off { padding: 0 .4rem; font-size: .78rem; }
 .card.ov .head, .card.ov .body, .card.ov .foot { visibility: hidden; }
+/* zoomed out, a card is its recency (experiment 0357): --heat 0 (the oldest drawn) .. 1 (the newest),
+   from a muted blue-grey through violet and red to a bright amber. Lightness moves with it, so
+   the scale reads without hue too (colour-blind, greyscale): toward the page's background when old,
+   away from it when new */
+.card.ov { --h: calc(250 + var(--heat, 0) * 150); background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(90% - var(--heat, 0) * 38%)); }
+@media (prefers-color-scheme: dark) {
+  .card.ov { background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(20% + var(--heat, 0) * 42%)); }
+}
 
 /* thread mode: one column */
 #plane.thread { padding: 0 16px 3rem; }

@@ -185,3 +185,18 @@ export function pipes(t, shown) {
   }
   return out;
 }
+
+// how recent each card is, for the zoomed-out heat scale (experiment 0357): 0 the oldest card
+// given, 1 the newest. A card's age is its newest event's place in the stream (`at`, the order the
+// viewer admitted it in), never the time the event claims: a backdated event can't paint itself
+// new. It is a rank among the cards given (the ones drawn), so a busy hour and a quiet week both
+// span the whole scale.
+//   g, c (machines.js's contract), cards: card ids -> Map(card -> 0..1)
+export function recency(g, c, cards) {
+  const newest = [...cards].map((r) => {
+    const m = c.members[r] || [r];
+    return [r, g.byId[m[m.length - 1]].at];
+  }).sort((a, b) => a[1] - b[1]);
+  const n = newest.length;
+  return new Map(newest.map(([r], i) => [r, n > 1 ? i / (n - 1) : 1]));
+}

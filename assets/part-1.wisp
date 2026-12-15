@@ -453,6 +453,21 @@ export function pipes(t, shown) {
   }
   return out;
 }
+
+// how recent each card is, for the zoomed-out heat scale (experiment 0357): 0 the oldest card
+// given, 1 the newest. A card's age is its newest event's place in the stream (`at`, the order the
+// viewer admitted it in), never the time the event claims: a backdated event can't paint itself
+// new. It is a rank among the cards given (the ones drawn), so a busy hour and a quiet week both
+// span the whole scale.
+//   g, c (machines.js's contract), cards: card ids -> Map(card -> 0..1)
+export function recency(g, c, cards) {
+  const newest = [...cards].map((r) => {
+    const m = c.members[r] || [r];
+    return [r, g.byId[m[m.length - 1]].at];
+  }).sort((a, b) => a[1] - b[1]);
+  const n = newest.length;
+  return new Map(newest.map(([r], i) => [r, n > 1 ? i / (n - 1) : 1]));
+}
 ")
     (list "machines.js" "text/javascript" "// machines.js: machines drawn as one card (docs/TREE.md 5.2). Pure.
 //
@@ -987,6 +1002,14 @@ button:focus-visible, summary:focus-visible, input:focus-visible, .card:focus-vi
 .card .mark { color: var(--muted); }
 .card .fold, .card .off { padding: 0 .4rem; font-size: .78rem; }
 .card.ov .head, .card.ov .body, .card.ov .foot { visibility: hidden; }
+/* zoomed out, a card is its recency (experiment 0357): --heat 0 (the oldest drawn) .. 1 (the newest),
+   from a muted blue-grey through violet and red to a bright amber. Lightness moves with it, so
+   the scale reads without hue too (colour-blind, greyscale): toward the page's background when old,
+   away from it when new */
+.card.ov { --h: calc(250 + var(--heat, 0) * 150); background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(90% - var(--heat, 0) * 38%)); }
+@media (prefers-color-scheme: dark) {
+  .card.ov { background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(20% + var(--heat, 0) * 42%)); }
+}
 
 /* thread mode: one column */
 #plane.thread { padding: 0 16px 3rem; }
