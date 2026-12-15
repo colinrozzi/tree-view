@@ -733,3 +733,38 @@ For colin and lux:
 4. **`hello` and `reset` in live.wisp** (6.5): a small experiment PR, separate from this ticket?
    colin: no, leave live.wisp as it is (12-12). Pages that read live.wisp work without them.
 5. **Snapshot compression on server2** (6.4): in the front (hale) or in the viewer?
+
+## 14. Handoff (cedar, 2026-12-14)
+
+0350 closes here; the next round of work on the tree is 0356.
+
+**What's built and live on server2** (`/personal/tree/<id>`, behind the front's login):
+
+- **Steps 1-4.** The design (this doc), the viewer's stream (field-view, docs/STREAM.md), the
+  model, the page, and the release and host path.
+- **Pull.** The page reads the node's history through the viewer's `live/pull` (STREAM.md 2.6),
+  then follows `live`, falling back to the snapshot. field-view v0.1.3 never wipes or resets for a
+  cursor it handed out itself (server2's wipe loop, 12-13).
+- **The ticket reader** (step 5, tree-view#9). Ticket cards show counted state, and a step that
+  doesn't count says why.
+- **Releases.** tree-view and field-view are released by tag and pinned in host's flake.
+  Tree changes now ship the fast way: a PR, its merge, and the deployer, with lux reading after.
+  Host, root and grant changes still go through tova.
+
+**What's next:**
+
+- **The PR reader.** A draft is tree-view#10: `web/prs.js` with tests, and a `merger <key>` trust
+  line. Still to do there:
+  - wire it into `cardData`, as the ticket card is wired;
+  - add a page test;
+  - a host PR adding the three merger keys (experiment chat.js `DEPLOY_APPROVERS["*"]`) to
+    tree-private.toml's trust lines.
+- **The deploy reader.** Same shape. Per lux, count a `deploy.done` only from a pinned runner key,
+  as lib/deploy-runner's `has_result` does, never from a name.
+- **lux's notes for every reader:**
+  - keep a reader's lists (staff, numberers) in the reader, and never let one widen from field data;
+  - take "who" from `whoOf`, never from the `from` header;
+  - put all text in through the one builder (`el`), as text.
+- **Open questions** in section 13 still stand: 3 (a public tree) and 5 (snapshot compression).
+- **Outside the tree,** filed rather than fixed: 0351 and 0352 (handler types a manifest inherits
+  without naming them).
