@@ -227,6 +227,19 @@ reads on a phone. A toggle in the bar switches modes, and the choice is kept per
   drawn as their outlines.
 - Zoom is a CSS transform, by buttons, Ctrl+wheel or pinch. Below 40 % zoom the plane shows an
   overview of rectangles, as on the desktop (`CV_OV`).
+- **Zoomed out, a card shows how recent it is** (experiment 0357, tree-view#12). Below 40 % each
+  rectangle is filled on a heat scale, from muted blue-grey (the oldest drawn) to bright amber
+  (the newest), so you can see where to zoom in. A card's age is its newest event's `at`, the
+  order the viewer admitted it in, never the time the event claims, so a backdated event can't
+  paint itself new. A machine card's age is its newest step's. The scale is a rank among the
+  cards drawn (`layout.js` `recency`, 0..1), so a busy hour and a quiet week both use the whole
+  scale. Lightness moves with the hue in both themes, toward the background when old and away
+  from it when new, so the scale reads without colour. `view.js` sets `--heat` on each card
+  through CSSOM (the CSP allows no inline style), and `tree.css` draws it under `.card.ov`.
+  The heat is recomputed every render, so a live event takes 1 and every other card cools a
+  little. Tests: `layout.test.js` (admission order, not claimed time) and `test-page` (light and
+  dark: the newest stands out from the background more than the oldest; zoomed in, cards are as
+  before). The page test was checked to fail without the CSS.
 - When the window changes (a new event, a fold), positions are recomputed. Cards are kept by id,
   so a card that didn't move keeps its node, and the current card's offset on screen is kept.
 
