@@ -2,6 +2,12 @@
 
 ## Unreleased (experiment 0350, step 5)
 
+- The window is every event within 3 steps of the anchor (experiment 0359), each event's newest 20
+  children, 2,000 at most, replacing the 40/400/300 budgets. A card where the window ends has
+  "↑ N earlier" and "↓ N later": a click adds up to 20 there (ancestors through main parents;
+  descendants breadth first, newest first), into the drawn layout, moving no card. The expansions
+  and the step count are in the address (`?x=<id>-u20,...&steps=4`). The bar's "Show earlier" is
+  the root's earlier, "Show more" one more step.
 - Zoomed out, a card's colour is its age on a fixed scale (experiment 0358), not its rank among the
   cards drawn (0357): stops at a minute, an hour, a day and a week, log(age) between them, the
   claimed time capped at now. A legend shows the stops, and the cards recolour each minute.

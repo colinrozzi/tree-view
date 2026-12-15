@@ -3,14 +3,14 @@
   (provide PART-2)
   (define PART-2 (list
     (list "tree.js" "text/javascript" "// tree.js: the tree's page (docs/TREE.md; TREE.md 7.2 calls it app.js). It holds the one state
-// object (anchor, current card, mode, budgets, folds, the open panel) and wires the pure modules to
-// the stream and the view. The address is the state: <base>/tree/<anchor>?budgets#<current>.
+// object (anchor, current card, mode, the view's shape, folds, the open panel) and wires the pure
+// modules to the stream and the view. The address is the state: <base>/tree/<anchor>?view#<current>.
 import { parseEvent, isId } from './event.js';
-import { createGraph, addEvent } from './graph.js';
+import { createGraph, addEvent, mainParent } from './graph.js';
 import { parseTrust, createIds, idEvent, refEvent, whoOf, refList, refTitle } from './ids.js';
 import { machineKey, contract, genericCard } from './machines.js';
 import { createTicketIndex, readTicket } from './tickets.js';
-import { windowAround, budgetsFrom, budgetsQuery, BUDGETS } from './window.js';
+import { windowAround, hidden, viewFrom, viewQuery, growView, STEP, COUNT_CAP } from './window.js';
 import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency, AGE_STOPS } from './layout.js';
 import { connect } from './stream.js';
 import { el, createPlane, drawThread, whoText, legendEl, OV } from './view.js';
@@ -21,7 +21,7 @@ import { el, createPlane, drawThread, whoText, legendEl, OV } from './view.js';
 const PATH = /^((?:\\/[A-Za-z0-9._-]+)*)\\/tree\\/([0-9a-f]{8,64})?$/;
 const m = PATH.exec(location.pathname);
 const BASE = m ? m[1] : '';
-const treeUrl = (anchor, budgets, current) => BASE + '/tree/' + (anchor || '') + budgetsQuery(budgets) + (current ? '#' + current : '');
+const treeUrl = (anchor, view, current) => BASE + '/tree/' + (anchor || '') + (view ? viewQuery(view) : '') + (current ? '#' + current : '');
 const hashId = () => (/^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : '');
 
 // browser storage, for conveniences only; a private window keeps nothing and the page still works
@@ -37,7 +37,7 @@ const S = {
   want: m && m[2] ? m[2] : '',   // the anchor as the address names it (a prefix of 8+ is enough)
   anchor: '',                    // the full id, once held
   current: hashId(),
-  budgets: budgetsFrom(location.search),
+  view: viewFrom(location.search),   // how far from the anchor, and the cards opened further (0359)
   mode: store.get('tree-mode', innerWidth < 700 ? 'thread' : 'grow'),
   folds: new Set(),              // per anchor, this session (TREE.md 4.1)
   opened: new Set(),             // thread mode's opened branches
@@ -62,6 +62,13 @@ const act = {
     if (S.folds.has(id)) S.folds.delete(id); else S.folds.add(id);
     store.sset('tree-folds ' + S.anchor, [...S.folds]);
     render(true);
+  },
+  // one more STEP events outward from an event of a card (0359): into the address, then drawn into
+  // the layout as live events are, so nothing placed moves
+  expand: (id, dir) => {
+    S.view = growView(S.view, id, dir);
+    history.replaceState(null, '', treeUrl(S.anchor, S.view, S.current));
+    render(false);
   },
   openBranch: (id) => { if (S.opened.has(id)) S.opened.delete(id); else S.opened.add(id); render(true); },
 };
@@ -111,7 +118,7 @@ function resolve() {
   if (S.anchor) return true;
   if (!S.want) {
     for (let i = F.g.order.length - 1; i >= 0; i--) if (F.g.byId[F.g.order[i]].kind === 'msg') { S.anchor = F.g.order[i]; break; }
-    if (S.anchor) history.replaceState(null, '', treeUrl(S.anchor, S.budgets, S.current));
+    if (S.anchor) history.replaceState(null, '', treeUrl(S.anchor, S.view, S.current));
   } else if (S.want.length === 64) {
     if (F.g.byId[S.want]) S.anchor = S.want;
   } else {
@@ -135,8 +142,20 @@ function refsByTarget() {
   return refsMemo;
 }
 
-// a card's data for the view (5.1, 5.2)
-function cardData(r) {
+// where the window ends at a card, in one direction (0359): the first of its events with a main
+// parent ('u') or a child ('d') outside the window -> { id, n: what one click adds, hidden: how many
+// are hidden that way, COUNT_CAP at most }, or null
+function ends(members, dir) {
+  const id = members.find((m) => (dir === 'u'
+    ? (mainParent(F.g, m) && !W.ids.has(mainParent(F.g, m)))
+    : (F.g.down[m] || []).some((k) => F.g.byId[k] && !W.ids.has(k))));
+  if (!id) return null;
+  const n = hidden(F.g, W.ids, id, dir);
+  return { id, n: Math.min(n, STEP), hidden: n, capped: n >= COUNT_CAP };
+}
+
+// a card's data for the view (5.1, 5.2); light: only what cardText reads (no counting)
+function cardData(r, light = false) {
   const e = F.g.byId[r];
   const key = machineKey(e);
   const members = Cn.members[r] || [r];
@@ -145,6 +164,7 @@ function cardData(r) {
   const base = {
     id: r, refs, extra: (T.others[r] || []).length, folded: S.folds.has(r),
     kids: (T.kids[r] || []).length, out: W.out.has(r), off: 0,
+    earlier: light ? null : ends(members, 'u'), later: light || S.folds.has(r) ? null : ends(members, 'd'),
   };
   // a ticket: its counted state, from the ticket reader (TREE.md 5.2, layer 2); its steps that didn't
   // count say why. Other machines: the generic card, each step's claims
@@ -180,10 +200,10 @@ function cardData(r) {
     lines: text.split('\\n').slice(0, 4),
   });
 }
-const cardText = (r) => { const d = cardData(r); return d.head.who + ', ' + d.head.kind + ': ' + d.lines.join(' '); };
+const cardText = (r) => { const d = cardData(r, true); return d.head.who + ', ' + d.head.kind + ': ' + d.lines.join(' '); };
 
 // ── drawing ──────────────────────────────────────────────────────────────
-// full: lay out anew (an anchor, budgets, folds or the mode changed); else put new cards into the
+// full: lay out anew (an anchor, its steps, folds or the mode changed); else put new cards into the
 // layout drawn before, moving none (TREE.md 1). Each drawing is measured as 'render' (tests/test-page)
 // the status, with how much of the field has come while it isn't live yet: a big field's first
 // load can take a while (server2, 12-13), so the page says how far it has got
@@ -204,7 +224,7 @@ function draw(full) {
       : (S.live ? 'Nothing here yet.' : F.g.order.length ? 'Catching up: ' + F.g.order.length.toLocaleString('en') + ' events so far. The tree anchors at the newest message once it has one.' : 'Loading…')));
     return;
   }
-  W = windowAround(F.g, S.anchor, S.budgets);
+  W = windowAround(F.g, S.anchor, S.view.steps, S.view.grows);
   Cn = contract(F.g, W.ids);
   T = cardTree(F.g, W, Cn);
   const cur = Cn.drawn[S.current] || T.anchor;
@@ -221,7 +241,7 @@ function draw(full) {
     return;
   }
   if (!P) { P = createPlane(plane, act); drawnPos = null; }
-  const key = S.anchor + budgetsQuery(S.budgets);
+  const key = S.anchor + ' ' + S.view.steps;
   const first = !drawnPos || drawnKey !== key;
   let pos = !full && !first ? growInto(T, shown, drawnPos) : null;
   if (!pos) pos = growLayout(T, shown);
@@ -233,7 +253,7 @@ function draw(full) {
 function setCurrent(id, reveal) {
   if (!F.g.byId[id] || !Cn) return;
   S.current = id;
-  history.replaceState(null, '', treeUrl(S.anchor, S.budgets, id));
+  history.replaceState(null, '', treeUrl(S.anchor, S.view, id));
   const r = Cn.drawn[id] || id;
   if (S.mode === 'grow' && P) { P.setCurrent(r); if (reveal) P.reveal(r); }
   else for (const c of plane.querySelectorAll('.card')) {
@@ -243,9 +263,9 @@ function setCurrent(id, reveal) {
   if (S.open) openPanel(id);
   say(cardText(r));
 }
-function reanchor(id, budgets = BUDGETS) {
+function reanchor(id) {
   if (!isId(id)) return;
-  history.pushState(null, '', treeUrl(id, budgets, id));
+  history.pushState(null, '', treeUrl(id, null, id));
   fromAddress();
 }
 function fromAddress() {
@@ -253,7 +273,7 @@ function fromAddress() {
   S.want = mm && mm[2] ? mm[2] : '';
   S.anchor = '';
   S.current = hashId();
-  S.budgets = budgetsFrom(location.search);
+  S.view = viewFrom(location.search);
   S.opened = new Set();
   drawnPos = null; drawnKey = '';
   render(true);
@@ -267,7 +287,7 @@ function openPanel(id) {
   S.open = id;
   // every href is built from a checked id, never from event text (5.5)
   const link = (q) => (isId(q)
-    ? el('a', { href: treeUrl(q, BUDGETS, q), onclick: (ev) => { ev.preventDefault(); reanchor(q); } }, (F.g.byId[q] ? F.g.byId[q].kind + ' ' : '') + q.slice(0, 8))
+    ? el('a', { href: treeUrl(q, null, q), onclick: (ev) => { ev.preventDefault(); reanchor(q); } }, (F.g.byId[q] ? F.g.byId[q].kind + ' ' : '') + q.slice(0, 8))
     : el('span', {}, String(q).slice(0, 80)));
   const card = Cn && Cn.drawn[id];
   const members = card && Cn.members[card] && Cn.members[card].length > 1 ? Cn.members[card] : null;
@@ -303,13 +323,13 @@ function refsBar() {
     onclick: () => { $('refs-menu').open = false; reanchor(r.target); } }, refTitle(r)))) : [el('li', { class: 'muted' }, 'none')]));
 }
 $('mode').addEventListener('click', () => setMode(S.mode === 'grow' ? 'thread' : 'grow'));
-const grow = (k, n) => {
-  S.budgets = Object.assign({}, S.budgets, { [k]: S.budgets[k] + n });
-  history.replaceState(null, '', treeUrl(S.anchor, S.budgets, S.current));
+// the window's ends: earlier is the root card's 'earlier'; more is one step further from the anchor
+$('more-up').addEventListener('click', () => { if (W && W.root) act.expand(W.root, 'u'); });
+$('more-down').addEventListener('click', () => {
+  S.view = { steps: Math.min(20, S.view.steps + 1), grows: S.view.grows };
+  history.replaceState(null, '', treeUrl(S.anchor, S.view, S.current));
   render(true);
-};
-$('more-up').addEventListener('click', () => grow('up', 40));
-$('more-down').addEventListener('click', () => grow('down', 400));
+});
 $('zoom-in').addEventListener('click', () => zoom(1.25));
 $('zoom-out').addEventListener('click', () => zoom(1 / 1.25));
 $('here').addEventListener('click', () => { if (P && Cn) P.centre(Cn.drawn[S.current] || T.anchor); });
@@ -451,8 +471,21 @@ export function whoText(w) {
   return w.signer ? c + ' (signed by ' + w.signer + ')' : c;
 }
 
+// a card's 'earlier' or 'later' (0359): what one click adds, and how many are hidden that way.
+// e: { id, n, hidden, capped } (tree.js's ends)
+function moreEl(card, e, dir, act) {
+  const all = e.hidden + (e.capped ? '+' : '');
+  const what = dir === 'u' ? 'earlier' : 'later';
+  return el('button', {
+    type: 'button', class: 'more', 'data-dir': dir,
+    title: e.n + ' ' + what + ' of ' + all + ' hidden', 'aria-label': 'show ' + e.n + ' ' + what + ' (' + all + ' hidden)',
+    onclick: (ev) => { ev.stopPropagation(); act.expand(e.id, dir); },
+  }, (dir === 'u' ? '↑ ' : '↓ ') + e.n + (e.hidden > e.n ? '/' + all : '') + ' ' + what);
+}
+
 // one card's element. d: { id, head: { who, verified, kind, time }, lines: [text], refs: [label],
-// machine: bool, extra: n other parents, folded, kids: n, out: bool }; act: the handlers
+// machine: bool, extra: n other parents, folded, kids: n, out: bool, earlier, later: (moreEl) or
+// null }; act: the handlers
 export function cardEl(d, act) {
   const head = el('div', { class: 'head' },
     el('span', { class: d.head.verified ? 'who' : 'who claims' }, d.head.who),
@@ -460,9 +493,11 @@ export function cardEl(d, act) {
     el('time', { title: new Date(d.head.time).toISOString() + ' · ' + d.id }, ago(d.head.time)));
   const foot = el('div', { class: 'foot' },
     d.refs.map((r) => el('span', { class: 'ref' }, r)),
-    d.out ? el('span', { class: 'mark', title: 'its parent is outside this window' }, '↑ outside') : null,
+    d.out && !d.earlier ? el('span', { class: 'mark', title: 'its parent is outside this window' }, '↑ outside') : null,
     d.extra ? el('span', { class: 'mark', title: 'other parents, drawn dashed' }, '+' + d.extra + ' parent' + (d.extra > 1 ? 's' : '')) : null,
     el('span', { class: 'grow' }),
+    d.earlier ? moreEl(d.id, d.earlier, 'u', act) : null,
+    d.later ? moreEl(d.id, d.later, 'd', act) : null,
     d.kids ? el('button', { type: 'button', class: 'fold', 'aria-expanded': d.folded ? 'false' : 'true', title: d.folded ? 'unfold' : 'fold', onclick: (e) => { e.stopPropagation(); act.fold(d.id); } }, d.folded ? '▸ ' + d.kids : '▾') : null,
     d.off ? el('button', { type: 'button', class: 'off', title: 'branches off this column', onclick: (e) => { e.stopPropagation(); act.openBranch(d.id); } }, '+' + d.off) : null);
   const c = el('article', {
@@ -593,53 +628,66 @@ export function drawThread(host, rows, cards, act, cur) {
     (list "window.js" "text/javascript" "// window.js: the part of the field drawn around an anchor (docs/TREE.md section 3). Pure.
 import { mainParent } from './graph.js';
 
-// the desktop's sizes (session.js WIN), which work: a long chat is a few hundred events
-export const BUDGETS = { up: 40, down: 400, side: 300 };
+// the starting window (experiment 0359): every event within STEPS steps of the anchor, up through
+// main parents and down over every edge; each event's children the newest KIDS of them (a hub, a
+// chat message with hundreds of replies, would make three steps explode); MAX events at most
+export const STEPS = 3, KIDS = 20, MAX = 2000;
+// what one click on a card's 'earlier' or 'later' adds
+export const STEP = 20;
+// how far a card's hidden count looks before it says \"+\"
+export const COUNT_CAP = 1000;
+
+// an event's children the field holds, newest first
+const kidsOf = (g, id) => (g.down[id] || []).filter((k) => g.byId[k]).sort((a, b) => g.byId[b].at - g.byId[a].at);
 
 // the window around anchor:
-//   up    ancestors through main parents, at most budgets.up (the spine, anchor first)
-//   down  descendants, breadth first over every edge, at most budgets.down
-//   side  for each ancestor, its other children's subtrees, breadth first, at most budgets.side
+//   steps  how far from the anchor (default STEPS)
+//   grows  the cards opened further, in the order they were clicked: [[event id, 'u' | 'd', n]]:
+//          'u' adds up to n of its ancestors through main parents, 'd' up to n of its descendants,
+//          breadth first, newest first; only events not yet in the window count
 // -> { anchor, ids: Set, spine: [anchor, its main parent, ...], root, moreUp, moreDown,
 //      hang: { id -> the window event it hangs from ('' for the root) }, out: Set (events whose
 //      main parent is outside the window: they hang from the root, marked) }
 // An anchor the graph doesn't hold gives an empty window.
-export function windowAround(g, anchor, budgets = BUDGETS) {
+export function windowAround(g, anchor, steps = STEPS, grows = []) {
   const ids = new Set();
   if (!g.byId[anchor]) return { anchor, ids, spine: [], root: '', moreUp: false, moreDown: false, hang: {}, out: new Set() };
-  const spine = [anchor];
+  // breadth first from the anchor, so the nearest come first when MAX cuts it
   ids.add(anchor);
-  let cur = mainParent(g, anchor), moreUp = false;
-  while (cur) {
-    if (ids.has(cur)) break;   // a loop: the field can't make one, but a page must not hang on it
-    if (spine.length > budgets.up) { moreUp = true; break; }
-    spine.push(cur); ids.add(cur);
-    cur = mainParent(g, cur);
-  }
-  const root = spine[spine.length - 1];
-  // breadth first from starts, adding at most budget events -> whether the budget ran out first
-  const bfs = (starts, budget) => {
-    const q = [];
-    let n = 0, qi = 0;
-    for (const k of starts) {
-      if (ids.has(k) || !g.byId[k]) continue;
-      if (n >= budget) return true;
-      ids.add(k); q.push(k); n++;
-    }
-    while (qi < q.length) {
-      for (const k of g.down[q[qi++]] || []) {
-        if (ids.has(k) || !g.byId[k]) continue;
-        if (n >= budget) return true;
-        ids.add(k); q.push(k); n++;
+  let ring = [anchor];
+  for (let d = 0; d < steps && ring.length && ids.size < MAX; d++) {
+    const next = [];
+    for (const x of ring) {
+      for (const k of [mainParent(g, x), ...kidsOf(g, x).slice(0, KIDS)]) {
+        if (!k || ids.has(k) || !g.byId[k] || ids.size >= MAX) continue;
+        ids.add(k); next.push(k);
       }
     }
-    return false;
-  };
-  const moreDown = bfs(g.down[anchor] || [], budgets.down);
-  for (let i = 1; i < spine.length; i++) {
-    const on = spine[i - 1];
-    bfs((g.down[spine[i]] || []).filter((k) => k !== on), budgets.side);
+    ring = next;
   }
+  for (const [id, dir, n] of grows) {
+    if (!ids.has(id)) continue;   // a card a later change took out of the window
+    if (dir === 'u') {
+      // n bounds it, so a loop (the field can't make one) can't hang the page
+      for (let p = mainParent(g, id), k = 0; p && !ids.has(p) && k < n; p = mainParent(g, p), k++) ids.add(p);
+    } else {
+      const q = [id];
+      let k = 0;
+      for (let qi = 0; qi < q.length && k < n; qi++) {
+        for (const c of kidsOf(g, q[qi])) {
+          if (ids.has(c)) continue;
+          if (k >= n) break;
+          ids.add(c); q.push(c); k++;
+        }
+      }
+    }
+  }
+  const spine = [anchor];
+  for (let p = mainParent(g, anchor); p && ids.has(p) && !spine.includes(p); p = mainParent(g, p)) spine.push(p);
+  const root = spine[spine.length - 1];
+  const moreUp = !!mainParent(g, root);
+  let moreDown = false;
+  for (const id of ids) if ((g.down[id] || []).some((k) => g.byId[k] && !ids.has(k))) { moreDown = true; break; }
   // where each event hangs in the window: its main parent if it's in the window, else the nearest
   // ancestor through main parents that is (64 steps at most), else the root, marked
   const hang = {}, out = new Set();
@@ -653,16 +701,51 @@ export function windowAround(g, anchor, budgets = BUDGETS) {
   return { anchor, ids, spine, root, moreUp, moreDown, hang, out };
 }
 
-// a window's budgets from the address (?up=&down=&side=), each a whole number in [1, 100000],
-// else the default; and back, leaving out the defaults (TREE.md 3: a link draws the same tree)
-export function budgetsFrom(search) {
-  const q = new URLSearchParams(search);
-  const one = (k) => { const v = q.get(k); const n = /^[0-9]{1,6}$/.test(v || '') ? Number(v) : 0; return n >= 1 && n <= 100000 ? n : BUDGETS[k]; };
-  return { up: one('up'), down: one('down'), side: one('side') };
+// how much is hidden from an event, outward, at most cap:
+//   'u' its ancestors through main parents up to the first one in the window
+//   'd' its descendants outside the window, reached through ones outside it
+export function hidden(g, ids, id, dir, cap = COUNT_CAP) {
+  let n = 0;
+  if (dir === 'u') {
+    for (let p = mainParent(g, id); p && !ids.has(p) && n < cap; p = mainParent(g, p)) n++;
+    return n;
+  }
+  const seen = new Set(), q = [id];
+  for (let qi = 0; qi < q.length && n < cap; qi++) {
+    for (const k of g.down[q[qi]] || []) {
+      if (ids.has(k) || seen.has(k) || !g.byId[k]) continue;
+      seen.add(k); q.push(k);
+      if (++n >= cap) break;
+    }
+  }
+  return n;
 }
-export function budgetsQuery(b) {
-  const parts = ['up', 'down', 'side'].filter((k) => b[k] !== BUDGETS[k]).map((k) => k + '=' + b[k]);
+
+// the view's shape from the address: ?steps= (a whole number in [1, 20], else STEPS) and
+// ?x=<id>-u<n>,<id>-d<n>,... (the cards opened further, in click order; n in [1, 100000]); and
+// back, leaving out the defaults (TREE.md 3: a link draws the same tree)
+export function viewFrom(search) {
+  const q = new URLSearchParams(search);
+  const s = /^[0-9]{1,2}$/.test(q.get('steps') || '') ? Number(q.get('steps')) : 0;
+  const grows = [];
+  for (const part of (q.get('x') || '').split(',').slice(0, 256)) {
+    const m = /^([0-9a-f]{64})-([ud])([0-9]{1,6})$/.exec(part);
+    if (m && Number(m[3]) >= 1 && Number(m[3]) <= 100000) grows.push([m[1], m[2], Number(m[3])]);
+  }
+  return { steps: s >= 1 && s <= 20 ? s : STEPS, grows };
+}
+export function viewQuery(v) {
+  const parts = [];
+  if (v.steps !== STEPS) parts.push('steps=' + v.steps);
+  if (v.grows.length) parts.push('x=' + v.grows.map(([id, dir, n]) => id + '-' + dir + n).join(','));
   return parts.length ? '?' + parts.join('&') : '';
+}
+// v with one more click on id's dir: its entry grows by STEP, or a new one goes last
+export function growView(v, id, dir) {
+  const grows = v.grows.map((e) => e.slice());
+  const e = grows.find(([i, d]) => i === id && d === dir);
+  if (e) e[2] += STEP; else grows.push([id, dir, STEP]);
+  return { steps: v.steps, grows };
 }
 ")
   ))

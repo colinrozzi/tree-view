@@ -1,12 +1,12 @@
 // tree.js: the tree's page (docs/TREE.md; TREE.md 7.2 calls it app.js). It holds the one state
-// object (anchor, current card, mode, budgets, folds, the open panel) and wires the pure modules to
-// the stream and the view. The address is the state: <base>/tree/<anchor>?budgets#<current>.
+// object (anchor, current card, mode, the view's shape, folds, the open panel) and wires the pure
+// modules to the stream and the view. The address is the state: <base>/tree/<anchor>?view#<current>.
 import { parseEvent, isId } from './event.js';
-import { createGraph, addEvent } from './graph.js';
+import { createGraph, addEvent, mainParent } from './graph.js';
 import { parseTrust, createIds, idEvent, refEvent, whoOf, refList, refTitle } from './ids.js';
 import { machineKey, contract, genericCard } from './machines.js';
 import { createTicketIndex, readTicket } from './tickets.js';
-import { windowAround, budgetsFrom, budgetsQuery, BUDGETS } from './window.js';
+import { windowAround, hidden, viewFrom, viewQuery, growView, STEP, COUNT_CAP } from './window.js';
 import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency, AGE_STOPS } from './layout.js';
 import { connect } from './stream.js';
 import { el, createPlane, drawThread, whoText, legendEl, OV } from './view.js';
@@ -17,7 +17,7 @@ import { el, createPlane, drawThread, whoText, legendEl, OV } from './view.js';
 const PATH = /^((?:\/[A-Za-z0-9._-]+)*)\/tree\/([0-9a-f]{8,64})?$/;
 const m = PATH.exec(location.pathname);
 const BASE = m ? m[1] : '';
-const treeUrl = (anchor, budgets, current) => BASE + '/tree/' + (anchor || '') + budgetsQuery(budgets) + (current ? '#' + current : '');
+const treeUrl = (anchor, view, current) => BASE + '/tree/' + (anchor || '') + (view ? viewQuery(view) : '') + (current ? '#' + current : '');
 const hashId = () => (/^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : '');
 
 // browser storage, for conveniences only; a private window keeps nothing and the page still works
@@ -33,7 +33,7 @@ const S = {
   want: m && m[2] ? m[2] : '',   // the anchor as the address names it (a prefix of 8+ is enough)
   anchor: '',                    // the full id, once held
   current: hashId(),
-  budgets: budgetsFrom(location.search),
+  view: viewFrom(location.search),   // how far from the anchor, and the cards opened further (0359)
   mode: store.get('tree-mode', innerWidth < 700 ? 'thread' : 'grow'),
   folds: new Set(),              // per anchor, this session (TREE.md 4.1)
   opened: new Set(),             // thread mode's opened branches
@@ -58,6 +58,13 @@ const act = {
     if (S.folds.has(id)) S.folds.delete(id); else S.folds.add(id);
     store.sset('tree-folds ' + S.anchor, [...S.folds]);
     render(true);
+  },
+  // one more STEP events outward from an event of a card (0359): into the address, then drawn into
+  // the layout as live events are, so nothing placed moves
+  expand: (id, dir) => {
+    S.view = growView(S.view, id, dir);
+    history.replaceState(null, '', treeUrl(S.anchor, S.view, S.current));
+    render(false);
   },
   openBranch: (id) => { if (S.opened.has(id)) S.opened.delete(id); else S.opened.add(id); render(true); },
 };
@@ -107,7 +114,7 @@ function resolve() {
   if (S.anchor) return true;
   if (!S.want) {
     for (let i = F.g.order.length - 1; i >= 0; i--) if (F.g.byId[F.g.order[i]].kind === 'msg') { S.anchor = F.g.order[i]; break; }
-    if (S.anchor) history.replaceState(null, '', treeUrl(S.anchor, S.budgets, S.current));
+    if (S.anchor) history.replaceState(null, '', treeUrl(S.anchor, S.view, S.current));
   } else if (S.want.length === 64) {
     if (F.g.byId[S.want]) S.anchor = S.want;
   } else {
@@ -131,8 +138,20 @@ function refsByTarget() {
   return refsMemo;
 }
 
-// a card's data for the view (5.1, 5.2)
-function cardData(r) {
+// where the window ends at a card, in one direction (0359): the first of its events with a main
+// parent ('u') or a child ('d') outside the window -> { id, n: what one click adds, hidden: how many
+// are hidden that way, COUNT_CAP at most }, or null
+function ends(members, dir) {
+  const id = members.find((m) => (dir === 'u'
+    ? (mainParent(F.g, m) && !W.ids.has(mainParent(F.g, m)))
+    : (F.g.down[m] || []).some((k) => F.g.byId[k] && !W.ids.has(k))));
+  if (!id) return null;
+  const n = hidden(F.g, W.ids, id, dir);
+  return { id, n: Math.min(n, STEP), hidden: n, capped: n >= COUNT_CAP };
+}
+
+// a card's data for the view (5.1, 5.2); light: only what cardText reads (no counting)
+function cardData(r, light = false) {
   const e = F.g.byId[r];
   const key = machineKey(e);
   const members = Cn.members[r] || [r];
@@ -141,6 +160,7 @@ function cardData(r) {
   const base = {
     id: r, refs, extra: (T.others[r] || []).length, folded: S.folds.has(r),
     kids: (T.kids[r] || []).length, out: W.out.has(r), off: 0,
+    earlier: light ? null : ends(members, 'u'), later: light || S.folds.has(r) ? null : ends(members, 'd'),
   };
   // a ticket: its counted state, from the ticket reader (TREE.md 5.2, layer 2); its steps that didn't
   // count say why. Other machines: the generic card, each step's claims
@@ -176,10 +196,10 @@ function cardData(r) {
     lines: text.split('\n').slice(0, 4),
   });
 }
-const cardText = (r) => { const d = cardData(r); return d.head.who + ', ' + d.head.kind + ': ' + d.lines.join(' '); };
+const cardText = (r) => { const d = cardData(r, true); return d.head.who + ', ' + d.head.kind + ': ' + d.lines.join(' '); };
 
 // ── drawing ──────────────────────────────────────────────────────────────
-// full: lay out anew (an anchor, budgets, folds or the mode changed); else put new cards into the
+// full: lay out anew (an anchor, its steps, folds or the mode changed); else put new cards into the
 // layout drawn before, moving none (TREE.md 1). Each drawing is measured as 'render' (tests/test-page)
 // the status, with how much of the field has come while it isn't live yet: a big field's first
 // load can take a while (server2, 12-13), so the page says how far it has got
@@ -200,7 +220,7 @@ function draw(full) {
       : (S.live ? 'Nothing here yet.' : F.g.order.length ? 'Catching up: ' + F.g.order.length.toLocaleString('en') + ' events so far. The tree anchors at the newest message once it has one.' : 'Loading…')));
     return;
   }
-  W = windowAround(F.g, S.anchor, S.budgets);
+  W = windowAround(F.g, S.anchor, S.view.steps, S.view.grows);
   Cn = contract(F.g, W.ids);
   T = cardTree(F.g, W, Cn);
   const cur = Cn.drawn[S.current] || T.anchor;
@@ -217,7 +237,7 @@ function draw(full) {
     return;
   }
   if (!P) { P = createPlane(plane, act); drawnPos = null; }
-  const key = S.anchor + budgetsQuery(S.budgets);
+  const key = S.anchor + ' ' + S.view.steps;
   const first = !drawnPos || drawnKey !== key;
   let pos = !full && !first ? growInto(T, shown, drawnPos) : null;
   if (!pos) pos = growLayout(T, shown);
@@ -229,7 +249,7 @@ function draw(full) {
 function setCurrent(id, reveal) {
   if (!F.g.byId[id] || !Cn) return;
   S.current = id;
-  history.replaceState(null, '', treeUrl(S.anchor, S.budgets, id));
+  history.replaceState(null, '', treeUrl(S.anchor, S.view, id));
   const r = Cn.drawn[id] || id;
   if (S.mode === 'grow' && P) { P.setCurrent(r); if (reveal) P.reveal(r); }
   else for (const c of plane.querySelectorAll('.card')) {
@@ -239,9 +259,9 @@ function setCurrent(id, reveal) {
   if (S.open) openPanel(id);
   say(cardText(r));
 }
-function reanchor(id, budgets = BUDGETS) {
+function reanchor(id) {
   if (!isId(id)) return;
-  history.pushState(null, '', treeUrl(id, budgets, id));
+  history.pushState(null, '', treeUrl(id, null, id));
   fromAddress();
 }
 function fromAddress() {
@@ -249,7 +269,7 @@ function fromAddress() {
   S.want = mm && mm[2] ? mm[2] : '';
   S.anchor = '';
   S.current = hashId();
-  S.budgets = budgetsFrom(location.search);
+  S.view = viewFrom(location.search);
   S.opened = new Set();
   drawnPos = null; drawnKey = '';
   render(true);
@@ -263,7 +283,7 @@ function openPanel(id) {
   S.open = id;
   // every href is built from a checked id, never from event text (5.5)
   const link = (q) => (isId(q)
-    ? el('a', { href: treeUrl(q, BUDGETS, q), onclick: (ev) => { ev.preventDefault(); reanchor(q); } }, (F.g.byId[q] ? F.g.byId[q].kind + ' ' : '') + q.slice(0, 8))
+    ? el('a', { href: treeUrl(q, null, q), onclick: (ev) => { ev.preventDefault(); reanchor(q); } }, (F.g.byId[q] ? F.g.byId[q].kind + ' ' : '') + q.slice(0, 8))
     : el('span', {}, String(q).slice(0, 80)));
   const card = Cn && Cn.drawn[id];
   const members = card && Cn.members[card] && Cn.members[card].length > 1 ? Cn.members[card] : null;
@@ -299,13 +319,13 @@ function refsBar() {
     onclick: () => { $('refs-menu').open = false; reanchor(r.target); } }, refTitle(r)))) : [el('li', { class: 'muted' }, 'none')]));
 }
 $('mode').addEventListener('click', () => setMode(S.mode === 'grow' ? 'thread' : 'grow'));
-const grow = (k, n) => {
-  S.budgets = Object.assign({}, S.budgets, { [k]: S.budgets[k] + n });
-  history.replaceState(null, '', treeUrl(S.anchor, S.budgets, S.current));
+// the window's ends: earlier is the root card's 'earlier'; more is one step further from the anchor
+$('more-up').addEventListener('click', () => { if (W && W.root) act.expand(W.root, 'u'); });
+$('more-down').addEventListener('click', () => {
+  S.view = { steps: Math.min(20, S.view.steps + 1), grows: S.view.grows };
+  history.replaceState(null, '', treeUrl(S.anchor, S.view, S.current));
   render(true);
-};
-$('more-up').addEventListener('click', () => grow('up', 40));
-$('more-down').addEventListener('click', () => grow('down', 400));
+});
 $('zoom-in').addEventListener('click', () => zoom(1.25));
 $('zoom-out').addEventListener('click', () => zoom(1 / 1.25));
 $('here').addEventListener('click', () => { if (P && Cn) P.centre(Cn.drawn[S.current] || T.anchor); });
