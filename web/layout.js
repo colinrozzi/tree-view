@@ -120,24 +120,36 @@ export function growLayout(t, shown) {
 }
 
 // new cards into a layout drawn before, keeping every card that was there where it was (TREE.md 1:
-// new events don't move the tree): a new card with no shown children goes in the nearest free cell
-// of the row below its parent, right of its siblings first. -> the new Map, or null when a new
-// card can't be placed so (it has children, or no placed parent): the caller lays out anew.
+// new events don't move the tree; 0359: nor does opening a card further). Each new card goes in
+// the nearest free cell of a row:
+// - a card above one drawn before (an ancestor opened, a late parent): the row above that child;
+// - else, once its parent is placed: the row below its parent, right of its siblings first.
+// -> the new Map, or null when a new card has neither (the caller lays out anew).
 export function growInto(t, shown, prev) {
   const pos = new Map();
   const used = new Set();
-  for (const [k, p] of prev) if (shown.has(k)) { pos.set(k, p); used.add(p[0] + ',' + p[1]); }
-  const fresh = [...shown].filter((k) => !pos.has(k)).sort((a, b) => t.at[a] - t.at[b]);
-  for (const k of fresh) {
-    const p = pos.get(t.parent[k]);
-    if (!p || (t.kids[k] || []).some((x) => shown.has(x))) return null;
-    const y = p[1] + 1;
-    const sib = (t.kids[t.parent[k]] || []).map((x) => pos.get(x)).filter((q) => q && q[1] === y).map((q) => q[0]);
-    const x0 = sib.length ? Math.max(...sib) + 1 : p[0];
+  const put = (k, x0, y) => {
     let x = x0;
     for (let i = 0; used.has(x + ',' + y); i++) x = x0 + (i % 2 === 0 ? i / 2 + 1 : -(i + 1) / 2);
     pos.set(k, [x, y]);
     used.add(x + ',' + y);
+  };
+  for (const [k, p] of prev) if (shown.has(k)) { pos.set(k, p); used.add(p[0] + ',' + p[1]); }
+  let fresh = [...shown].filter((k) => !pos.has(k)).sort((a, b) => t.at[a] - t.at[b]);
+  while (fresh.length) {
+    const left = [];
+    for (const k of fresh) {
+      const child = (t.kids[k] || []).find((x) => pos.has(x));
+      const p = pos.get(t.parent[k]);
+      // a child placed already was drawn before, or is an ancestor placed above one that was
+      if (child) { const c = pos.get(child); put(k, c[0], c[1] - 1); continue; }
+      if (!p) { left.push(k); continue; }
+      const y = p[1] + 1;
+      const sib = (t.kids[t.parent[k]] || []).map((x) => pos.get(x)).filter((q) => q && q[1] === y).map((q) => q[0]);
+      put(k, sib.length ? Math.max(...sib) + 1 : p[0], y);
+    }
+    if (left.length === fresh.length) return null;
+    fresh = left;
   }
   return pos;
 }

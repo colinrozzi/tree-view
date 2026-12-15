@@ -50,8 +50,21 @@ export function whoText(w) {
   return w.signer ? c + ' (signed by ' + w.signer + ')' : c;
 }
 
+// a card's 'earlier' or 'later' (0359): what one click adds, and how many are hidden that way.
+// e: { id, n, hidden, capped } (tree.js's ends)
+function moreEl(card, e, dir, act) {
+  const all = e.hidden + (e.capped ? '+' : '');
+  const what = dir === 'u' ? 'earlier' : 'later';
+  return el('button', {
+    type: 'button', class: 'more', 'data-dir': dir,
+    title: e.n + ' ' + what + ' of ' + all + ' hidden', 'aria-label': 'show ' + e.n + ' ' + what + ' (' + all + ' hidden)',
+    onclick: (ev) => { ev.stopPropagation(); act.expand(e.id, dir); },
+  }, (dir === 'u' ? '↑ ' : '↓ ') + e.n + (e.hidden > e.n ? '/' + all : '') + ' ' + what);
+}
+
 // one card's element. d: { id, head: { who, verified, kind, time }, lines: [text], refs: [label],
-// machine: bool, extra: n other parents, folded, kids: n, out: bool }; act: the handlers
+// machine: bool, extra: n other parents, folded, kids: n, out: bool, earlier, later: (moreEl) or
+// null }; act: the handlers
 export function cardEl(d, act) {
   const head = el('div', { class: 'head' },
     el('span', { class: d.head.verified ? 'who' : 'who claims' }, d.head.who),
@@ -59,9 +72,11 @@ export function cardEl(d, act) {
     el('time', { title: new Date(d.head.time).toISOString() + ' · ' + d.id }, ago(d.head.time)));
   const foot = el('div', { class: 'foot' },
     d.refs.map((r) => el('span', { class: 'ref' }, r)),
-    d.out ? el('span', { class: 'mark', title: 'its parent is outside this window' }, '↑ outside') : null,
+    d.out && !d.earlier ? el('span', { class: 'mark', title: 'its parent is outside this window' }, '↑ outside') : null,
     d.extra ? el('span', { class: 'mark', title: 'other parents, drawn dashed' }, '+' + d.extra + ' parent' + (d.extra > 1 ? 's' : '')) : null,
     el('span', { class: 'grow' }),
+    d.earlier ? moreEl(d.id, d.earlier, 'u', act) : null,
+    d.later ? moreEl(d.id, d.later, 'd', act) : null,
     d.kids ? el('button', { type: 'button', class: 'fold', 'aria-expanded': d.folded ? 'false' : 'true', title: d.folded ? 'unfold' : 'fold', onclick: (e) => { e.stopPropagation(); act.fold(d.id); } }, d.folded ? '▸ ' + d.kids : '▾') : null,
     d.off ? el('button', { type: 'button', class: 'off', title: 'branches off this column', onclick: (e) => { e.stopPropagation(); act.openBranch(d.id); } }, '+' + d.off) : null);
   const c = el('article', {

@@ -130,27 +130,55 @@ The desktop hard-codes two regexes of which scopes check `from` (`IDSCOPE`, `PIN
 session.js:27-28), a copy of the node's rules. That copy goes. Names are checked against the
 identities in `id/` instead (section 5.3), which needs no knowledge of the rules.
 
-## 3. The window: anchor, up, down, side
+## 3. The window: anchor, steps, and cards opened further
 
-The field is 40,000+ events and growing. The tree draws a **window** around the anchor:
+The field is 40,000+ events and growing. The tree draws a **window** around the anchor.
 
-- **up**: up to 40 ancestors, through main parents;
-- **down**: up to 400 descendants, breadth first over every `down` edge;
-- **side**: for each ancestor, up to 300 events from its other children, breadth first.
+**Since experiment 0359** (colin, with tova's scope addition 5dd51904) the window is every event
+within **3 steps** of the anchor: up through main parents, down over every edge, so siblings and
+cousins come in too (up one and down one is a sibling; up two and down two a cousin). A hub (a chat
+message with hundreds of replies, a ticket machine) would make three steps explode, so each event
+brings in only its **newest 20 children**, and the whole window stops at 2,000 events, nearest
+first (`window.js`: `STEPS`, `KIDS`, `MAX`). The 40/400/300 budgets below are gone.
 
-These are the desktop's numbers (`WIN`, session.js:214), and they're about right. A long chat is
-a few hundred events. Fifty ancestors means you've gone past what one screen of spine can show.
+**Opening a card further.** Each card where the window ends in a direction gets a small control
+in its footer:
 
-**Ends.** When a budget cuts the window short, that end shows "show earlier" (up) or "show more"
-(down). Pressing it grows that budget and lays the window out again. On the desktop, scrolling an
-end into view presses it (an IntersectionObserver). We drop that: the tree is a 2D plane, so
-scrolling past the spine's top is common and shouldn't re-lay-out the tree by accident. An end is
-pressed only on purpose.
+- **↑ N earlier**: its main parent isn't in the window. A click adds up to 20 of its ancestors,
+  through main parents, stopping where the chain meets the window.
+- **↓ N later**: one of its children isn't in the window. A click adds up to 20 of its
+  descendants outside the window, breadth first, newest first. This is also the hub's "N more":
+  a hub capped at 20 keeps its later until every reply is in.
 
-**Changed:** the budgets belong to the view, not to the page. On the desktop, `WIN` grows for the
-page's life and never resets (session.js:1736-1743), so every later anchor inherits the bigger
-window. Here, the budgets reset when you re-anchor, and are part of the address
-(`?up=80&down=800`) when they aren't the defaults, so a shared link draws the same tree.
+Each shows what one click adds and, after a slash, how many are hidden that way (`↑ 20/57
+earlier`; counted to 1,000, then "1000+"). A control belongs to the card where the window *ends*:
+along a chain, the next click is on the new end; on a hub, on the hub again. A folded card shows no
+later (what it would add would be folded away).
+
+New cards go into the drawn layout the way a live event does (`layout.js` `growInto`), so no
+placed card moves: an ancestor in the row above the card it was opened from, a descendant in the
+row below its parent, each in the nearest free cell. Laying the tree out anew (a fold, the mode, a
+new anchor or step count) places them by the full layout instead. The spine grows with the root's
+earlier.
+
+**The address holds them**: `?x=<id>-u20,<id>-d40` lists the events opened, in click order, with
+the direction and how many (`window.js` `viewFrom`, `viewQuery`, `growView`); a second click on the
+same card grows its entry by 20. `?steps=4` changes the distance (1 to 20; 3 is left out). So a
+link reopens the same window, and re-anchoring starts plain. Old `?up=&down=&side=` links still
+open, as the plain window.
+
+**Ends.** The bar's "Show earlier" is the root card's earlier; "Show more" is one step further from
+the anchor (lays the window out again). Neither is pressed by scrolling (the desktop's
+IntersectionObserver): the tree is a 2D plane, so scrolling past an end is common.
+
+This is the simpler step before an anchor-centred layout that grows as you pan (colin and tova:
+75bbe4b5, aa5fbcf7).
+
+**Before 0359** the window was budgets, the desktop's numbers (`WIN`, session.js:214): up to 40
+ancestors through main parents, up to 400 descendants breadth first, and for each ancestor up to
+300 events from its other children, part of the address when not the defaults (`?up=80&down=800`).
+The desktop's `WIN` grows for the page's life and never resets (session.js:1736-1743); here the
+view's shape belongs to the view, as it does now.
 
 **The anchor is the address's base, not the current card.** The address is
 `/personal/tree/<anchor>#<current>`. The desktop keeps the anchor in page variables (`growAnchor`
@@ -593,7 +621,7 @@ That is about 2,500 lines, roughly 100 KB unminified. The desktop's grow view is
 session.js, plus most of chat.js's 289 KB behind it. "Pure" means no DOM and no globals: a
 function of its arguments, testable in node without a browser.
 
-**State lives in one place.** `app.js` holds one object: anchor, current card, mode, budgets,
+**State lives in one place.** `app.js` holds one object: anchor, current card, mode, the view's shape (budgets before 0359),
 folds, open panel. The other modules take it as an argument and return values. The desktop has
 about fifteen module-level variables across six renderers, and a shadowed name once blanked the
 page (0225/0226). Here, no module keeps state except `stream.js` (its connection) and `view.js`

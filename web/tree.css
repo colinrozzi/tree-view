@@ -48,7 +48,8 @@ button:focus-visible, summary:focus-visible, input:focus-visible, .card:focus-vi
 .card .foot { display: flex; gap: .35rem; align-items: center; font-size: .78rem; min-height: 1.6rem; }
 .card .ref { border: 1px solid var(--line); border-radius: 4px; padding: 0 .3rem; font-family: ui-monospace, monospace; }
 .card .mark { color: var(--muted); }
-.card .fold, .card .off { padding: 0 .4rem; font-size: .78rem; }
+.card .more { white-space: nowrap; color: var(--accent); }
+.card .fold, .card .off, .card .more { padding: 0 .4rem; font-size: .78rem; }
 .card.ov .head, .card.ov .body, .card.ov .foot { visibility: hidden; }
 /* zoomed out, a card is its age (experiment 0358, layout.js's AGE_STOPS): --heat 1 (now) .. 0 (a
    year or more), from a bright amber through red and violet to a muted blue-grey. Lightness moves

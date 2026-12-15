@@ -8,6 +8,8 @@
 # - clicking a card moves the address, never the layout; a live event moves no card;
 # - open shows the event, and every link in it is <base>/tree/<64 hex>;
 # - fold hides what is below; thread mode is a column (and a phone's default);
+# - the window is 3 steps around the anchor; a card's earlier and later add 20 there (a hub's later
+#   again and again), moving no card, and the address reopens them (0359);
 # - a name is shown only when its key signed it ("claims" otherwise), event text is only text;
 # - zoomed out, a card is coloured by its age on a fixed scale, with a legend (0358);
 # - a cached cursor the viewer doesn't know gets a reset, and the page starts over;
@@ -173,7 +175,14 @@ def small_field(gen=0):
     t1 = f.add("sm/ticket/" + tid, "ticket.set", TOVA, [t0], [("from", "tova"), ("key", "status"), ("value", "review")])
     f.add("sm/ticket/" + tid, "ticket.set", EVE, [t1], [("from", "tova"), ("key", "status"), ("value", "done")])
     f.add("ref/shared", "ref.set", EVE, headers=[("from", "eve"), ("name", "t0350"), ("target", a)])
-    return f, dict(root=root, a=a, kids=kids, side=side, forged=forged, xss=xss, t0=t0)
+    # a long conversation of its own, for opening cards further (0359)
+    long, prev = [], ()
+    for i in range(70):
+        long.append(f.add("chat/long", "msg", COLIN, prev, [("from", "colin")], f"long {i}")); prev = (long[-1],)
+    # and a hub: a message with 45 replies, of which the window shows the newest 20
+    hub = f.add("chat/hub", "msg", COLIN, headers=[("from", "colin")], text="the hub")
+    replies = [f.add("chat/hub", "msg", COLIN, [hub], [("from", "colin")], f"hub reply {i}") for i in range(45)]
+    return f, dict(root=root, a=a, kids=kids, side=side, forged=forged, xss=xss, t0=t0, long=long, hub=hub, replies=replies)
 
 def big_field():
     """about 40,000 events: a 1,500-message thread and many small conversations"""
@@ -338,6 +347,67 @@ def main():
                 check(page.evaluate("location.pathname").endswith(ids["side"]), "A didn't re-anchor")
                 page.go_back(); page.wait_for_timeout(300)
                 check(page.evaluate("location.pathname").endswith(ids["a"]), "back didn't return to the anchor")
+                # a card opened further (0359): the window is three steps around the anchor; the cards
+                # where it ends say how much is hidden, and a click adds 20 there, moving nothing
+                L = ids["long"]
+                page.goto(f"{origin}{BASE}/tree/{L[35]}"); page.wait_for_timeout(400)
+                check(page.get_attribute("#plane", "class") == "grow", "not in grow mode for the expand checks")
+                drawn = lambda: page.eval_on_selector_all("#plane .card", "cs => cs.map(c => c.dataset.id)")
+                check(set(L[32:39]) <= set(drawn()) and not set(drawn()) & (set(L[:32]) | set(L[39:])), f"the window isn't three steps: {[L.index(i) for i in drawn() if i in L]}")
+                more = lambda i, d: card(i).locator(f"button.more[data-dir='{d}']")
+                check(more(L[32], "u").count() == 1 and more(L[32], "u").inner_text() == "↑ 20/32 earlier", f"the root's earlier: {more(L[32], 'u').all_inner_texts()}")
+                check(more(L[38], "d").count() == 1 and more(L[38], "d").inner_text() == "↓ 20/31 later", f"the end's later: {more(L[38], 'd').all_inner_texts()}")
+                check(more(L[35], "u").count() == 0 and more(L[35], "d").count() == 0, "a card inside the window has earlier or later")
+                # screen rects: the current card keeps its place on screen, so nothing that stays put moves
+                rects = lambda: page.evaluate("Object.fromEntries([...document.querySelectorAll('#plane .card')].map(c => { const r = c.getBoundingClientRect(); return [c.dataset.id, [Math.round(r.x), Math.round(r.y)]]; }))")
+                def unmoved(before, what):
+                    after = rects()
+                    moved = [(L.index(k) if k in L else k[:8], v, after[k]) for k, v in before.items() if k in after and after[k] != v]
+                    check(len(set(before) & set(after)) >= 3 and not moved, f"{what} moved a card: {moved[:3]}")
+                before = rects()
+                more(L[32], "u").dispatch_event("click"); page.wait_for_timeout(300)
+                check(f"x={L[32]}-u20" in page.evaluate("location.search"), f"expand up isn't in the address: {page.evaluate('location.search')}")
+                unmoved(before, "expand up")
+                check(more(L[32], "u").count() == 0, "the old root still says earlier")
+                check(reveal(L[12]).count() == 1, "expand up didn't draw 20 earlier")
+                check(reveal(L[11]).count() == 0, "expand up drew more than 20")
+                reveal(L[35])
+                before = rects()
+                more(L[38], "d").dispatch_event("click"); page.wait_for_timeout(300)
+                unmoved(before, "expand down")
+                check(reveal(L[58]).count() == 1 and more(L[58], "d").inner_text() == "↓ 11 later", f"expand down didn't add 20: {more(L[58], 'd').all_inner_texts()}")
+                check(reveal(L[59]).count() == 0, "expand down drew more than 20")
+                # the new end goes on: its later adds the rest
+                reveal(L[58])
+                before = rects()
+                more(L[58], "d").dispatch_event("click"); page.wait_for_timeout(300)
+                unmoved(before, "expand down from the new end")
+                check(reveal(L[69]).count() == 1, "the new end's later didn't reach the field's last event")
+                # the address reopens the same expansions
+                url = page.url
+                page.goto("about:blank"); page.goto(url); page.wait_for_timeout(500)
+                check(reveal(L[69]).count() == 1 and reveal(L[11]).count() == 0 and reveal(L[12]).count() == 1, "the address didn't reopen the expansions")
+                check(more(L[12], "u").count() == 1 and more(L[12], "u").inner_text() == "↑ 12 earlier", f"reopened, the new root's earlier: {more(L[12], 'u').all_inner_texts()}")
+                # the bar's earlier opens the root the same way
+                page.click("#more-up"); page.wait_for_timeout(300)
+                check(f"{L[12]}-u20" in page.evaluate("location.search") and reveal(L[0]).count() == 1, "the bar's earlier didn't open the root")
+                check(page.is_hidden("#more-up"), "the bar still says earlier at the field's first event")
+                # a hub shows its newest 20 replies; its later adds 20 more a click, one entry in the address
+                H, R = ids["hub"], ids["replies"]
+                page.goto(f"{origin}{BASE}/tree/{H}"); page.wait_for_timeout(400)
+                check(more(H, "d").count() == 1 and more(H, "d").inner_text() == "↓ 20/25 later", f"the hub's later: {more(H, 'd').all_inner_texts()}")
+                check(reveal(R[25]).count() == 1 and reveal(R[24]).count() == 0, "the hub doesn't show its newest 20")
+                reveal(H)
+                before = rects()
+                more(H, "d").dispatch_event("click"); page.wait_for_timeout(300)
+                unmoved(before, "the hub's later")
+                check(more(H, "d").count() == 1 and more(H, "d").inner_text() == "↓ 5 later", f"after one click, the hub's later: {more(H, 'd').all_inner_texts()}")
+                before = rects()
+                more(H, "d").dispatch_event("click"); page.wait_for_timeout(300)
+                unmoved(before, "a second click")
+                q = page.evaluate("location.search")
+                check(q == f"?x={H}-d40", f"a second click isn't one entry of 40: {q}")
+                check(more(H, "d").count() == 0 and reveal(R[0]).count() == 1, "two clicks didn't show all 45")
                 # reset: the viewer's node starts anew; the cached cursor is unknown to it
                 fr[0], ids = small_field(gen=99 + len(bad))
                 page.goto(f"{origin}{BASE}/tree/{ids['a']}")

@@ -19,8 +19,8 @@ function randomField(n, seed) {
   }
   return { f, ids };
 }
-const treeAt = (f, anchor, budgets) => {
-  const w = windowAround(f.g, anchor, budgets);
+const treeAt = (f, anchor, steps, grows) => {
+  const w = windowAround(f.g, anchor, steps, grows);
   return cardTree(f.g, w, contract(f.g, w.ids));
 };
 const noOverlap = (pos) => {
@@ -82,7 +82,7 @@ test('a new event goes into the drawn layout without moving any card (TREE.md 1)
   }
 });
 
-test('a new card with children of its own (a late parent) asks for a new layout', () => {
+test('a new card with children of its own (a late parent) goes in too, moving nothing', () => {
   const f = field();
   const root = f.add({ scope: 'chat/main', kind: 'msg' });
   const late = 'e'.repeat(64);
@@ -91,7 +91,35 @@ test('a new card with children of its own (a late parent) asks for a new layout'
   const before = growLayout(t0, visible(t0));
   f.add({ id: late, scope: 'chat/main', kind: 'msg', parents: [root] });
   const t1 = treeAt(f, root);
-  assert.equal(growInto(t1, visible(t1), before), null);
+  const after = growInto(t1, visible(t1), before);
+  assert.deepEqual(after.get(root), before.get(root));
+  assert.equal(after.get(late)[1], after.get(root)[1] + 1);
+  assert.equal(after.get([...visible(t1)].find((k) => k !== root && k !== late))[1], after.get(root)[1] + 2);
+});
+
+// a card opened further (0359): its new cards go in at its edge, and nothing placed moves
+test('opening a card earlier or later moves no card, and a second click adds more', () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const { f, ids } = randomField(300, seed);
+    const anchor = ids[150];
+    let grows = [];
+    let t = treeAt(f, anchor, 2, grows);
+    let pos = growLayout(t, visible(t));
+    const w0 = windowAround(f.g, anchor, 2);
+    // the root's ancestors, then a card at the bottom edge, twice
+    const edge = [...w0.ids].find((id) => (f.g.down[id] || []).some((k) => !w0.ids.has(k)));
+    for (const g of [[w0.root, 'u', 3], [edge, 'd', 5], [edge, 'd', 10]]) {
+      grows = grows.filter((e) => !(e[0] === g[0] && e[1] === g[1])).concat([g]);
+      const t1 = treeAt(f, anchor, 2, grows);
+      const after = growInto(t1, visible(t1), pos);
+      assert.ok(after, `seed ${seed}: placed`);
+      for (const [k, p] of pos) assert.deepEqual(after.get(k), p, `seed ${seed}: a card moved`);
+      assert.equal(noOverlap(after), '', `seed ${seed}: overlap`);
+      assert.equal(after.size, visible(t1).size);
+      if (g[1] === 'u') for (const k of after.keys()) if (!pos.has(k)) assert.ok(after.get(k)[1] < pos.get(t.root)[1], `seed ${seed}: an ancestor below the root`);
+      pos = after; t = t1;
+    }
+  }
 });
 
 test('folds hide what is below, never the path to the current card', () => {
@@ -140,7 +168,7 @@ test('pipes: each card to its parent, solid; other parents dashed', () => {
 
 test('a 12,000-card window lays out in well under a second', () => {
   const { f, ids } = randomField(12000, 7);
-  const t = treeAt(f, ids[0], { up: 40, down: 12000, side: 300 });
+  const t = treeAt(f, ids[0], 1, [[ids[0], 'd', 12000]]);
   const shown = visible(t);
   const t0 = performance.now();
   const pos = growLayout(t, shown);
