@@ -454,19 +454,37 @@ export function pipes(t, shown) {
   return out;
 }
 
-// how recent each card is, for the zoomed-out heat scale (experiment 0357): 0 the oldest card
-// given, 1 the newest. A card's age is its newest event's place in the stream (`at`, the order the
-// viewer admitted it in), never the time the event claims: a backdated event can't paint itself
-// new. It is a rank among the cards given (the ones drawn), so a busy hour and a quiet week both
-// span the whole scale.
-//   g, c (machines.js's contract), cards: card ids -> Map(card -> 0..1)
-export function recency(g, c, cards) {
-  const newest = [...cards].map((r) => {
-    const m = c.members[r] || [r];
-    return [r, g.byId[m[m.length - 1]].at];
-  }).sort((a, b) => a[1] - b[1]);
-  const n = newest.length;
-  return new Map(newest.map(([r], i) => [r, n > 1 ? i / (n - 1) : 1]));
+// the age scale (experiment 0358): [age in ms, heat] at each stop, heat 1 the newest. Between two
+// stops heat moves with log(age), so each step from a minute to an hour to a day to a week reads
+// as one even step, and the same colour is the same age wherever the card is in the field.
+export const AGE_STOPS = [[10e3, 1], [60e3, 0.8], [3600e3, 0.6], [86400e3, 0.4], [7 * 86400e3, 0.2], [365 * 86400e3, 0]];
+// an age in ms -> its heat, 0..1: 1 up to the first stop, 0 from the last
+export function heatOfAge(age) {
+  const s = AGE_STOPS;
+  if (!(age > s[0][0])) return 1;
+  for (let i = 1; i < s.length; i++) {
+    const [a1, h1] = s[i];
+    if (age < a1) {
+      const [a0, h0] = s[i - 1];
+      return h0 + (h1 - h0) * Math.log(age / a0) / Math.log(a1 / a0);
+    }
+  }
+  return 0;
+}
+
+// how recent each card is, for the zoomed-out heat scale: its newest event's age on AGE_STOPS
+// (0358; 0357 ranked the cards drawn instead, so a colour meant nothing across the field). The
+// time is the event's own claim, capped at now, so a future-dated event shows as just now and a
+// backdated one as old; capping it at the node's admission too is TREE.md's follow-up.
+//   g, c (machines.js's contract), cards: card ids, now (ms) -> Map(card -> 0..1)
+export function recency(g, c, cards, now) {
+  const out = new Map();
+  for (const r of cards) {
+    let t = 0;
+    for (const id of c.members[r] || [r]) t = Math.max(t, Math.min(g.byId[id].time, now));
+    out.set(r, heatOfAge(now - t));
+  }
+  return out;
 }
 ")
     (list "machines.js" "text/javascript" "// machines.js: machines drawn as one card (docs/TREE.md 5.2). Pure.
@@ -1002,14 +1020,19 @@ button:focus-visible, summary:focus-visible, input:focus-visible, .card:focus-vi
 .card .mark { color: var(--muted); }
 .card .fold, .card .off { padding: 0 .4rem; font-size: .78rem; }
 .card.ov .head, .card.ov .body, .card.ov .foot { visibility: hidden; }
-/* zoomed out, a card is its recency (experiment 0357): --heat 0 (the oldest drawn) .. 1 (the newest),
-   from a muted blue-grey through violet and red to a bright amber. Lightness moves with it, so
-   the scale reads without hue too (colour-blind, greyscale): toward the page's background when old,
-   away from it when new */
-.card.ov { --h: calc(250 + var(--heat, 0) * 150); background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(90% - var(--heat, 0) * 38%)); }
+/* zoomed out, a card is its age (experiment 0358, layout.js's AGE_STOPS): --heat 1 (now) .. 0 (a
+   year or more), from a bright amber through red and violet to a muted blue-grey. Lightness moves
+   with it, so the scale reads without hue too (colour-blind, greyscale): away from the page's
+   background when new, toward it when old. The legend's swatches are the same colour */
+.card.ov, .heat { --h: calc(250 + var(--heat, 0) * 150); background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(90% - var(--heat, 0) * 38%)); }
 @media (prefers-color-scheme: dark) {
-  .card.ov { background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(20% + var(--heat, 0) * 42%)); }
+  .card.ov, .heat { background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(20% + var(--heat, 0) * 42%)); }
 }
+#legend { position: fixed; left: 16px; bottom: 16px; z-index: 1; display: flex; gap: .45rem; padding: .35rem .5rem; font-size: .72rem; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+#legend[hidden] { display: none; }
+#legend .stop { display: flex; flex-direction: column; align-items: center; gap: .15rem; }
+#legend .what { align-self: center; }
+#legend .sw { width: 1.6rem; height: .9rem; border: 1px solid var(--line); border-radius: 3px; }
 
 /* thread mode: one column */
 #plane.thread { padding: 0 16px 3rem; }

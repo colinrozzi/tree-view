@@ -227,19 +227,32 @@ reads on a phone. A toggle in the bar switches modes, and the choice is kept per
   drawn as their outlines.
 - Zoom is a CSS transform, by buttons, Ctrl+wheel or pinch. Below 40 % zoom the plane shows an
   overview of rectangles, as on the desktop (`CV_OV`).
-- **Zoomed out, a card shows how recent it is** (experiment 0357, tree-view#12). Below 40 % each
-  rectangle is filled on a heat scale, from muted blue-grey (the oldest drawn) to bright amber
-  (the newest), so you can see where to zoom in. A card's age is its newest event's `at`, the
-  order the viewer admitted it in, never the time the event claims, so a backdated event can't
-  paint itself new. A machine card's age is its newest step's. The scale is a rank among the
-  cards drawn (`layout.js` `recency`, 0..1), so a busy hour and a quiet week both use the whole
-  scale. Lightness moves with the hue in both themes, toward the background when old and away
-  from it when new, so the scale reads without colour. `view.js` sets `--heat` on each card
-  through CSSOM (the CSP allows no inline style), and `tree.css` draws it under `.card.ov`.
-  The heat is recomputed every render, so a live event takes 1 and every other card cools a
-  little. Tests: `layout.test.js` (admission order, not claimed time) and `test-page` (light and
-  dark: the newest stands out from the background more than the oldest; zoomed in, cards are as
-  before). The page test was checked to fail without the CSS.
+- **Zoomed out, a card shows how old it is** (experiment 0357, tree-view#12; absolute since 0358,
+  tree-view#14). Below 40 % each rectangle is filled on a fixed age scale, `layout.js`'s
+  `AGE_STOPS`: bright amber now (up to 10 s), then stops at a minute, an hour, a day and a week,
+  fading to a muted blue-grey at a year and beyond, moving with log(age) between stops. The same
+  colour is the same age anywhere in the field (0357 ranked the cards drawn, so it didn't). A
+  card's age is its newest event's (a machine card's newest step's), by the time the event claims,
+  capped at now: a future-dated event shows as just now, a backdated one as old. Lightness moves
+  with the hue in both themes, toward the background when old and away from it when new, so the
+  scale reads without colour. `view.js` sets `--heat` on each card through CSSOM (the CSP allows
+  no inline style), and `tree.css` draws it under `.card.ov`. A legend (bottom left, its swatches
+  drawn by the same rule) shows the stops while zoomed out in grow mode. The drawn cards are
+  recoloured each minute without a redraw, so an hour-old card drifts on its own. Tests:
+  `layout.test.js` (each stop, the log midpoint, no jumps; backdated and future-dated; the drift)
+  and `test-page` (each card's heat is its age; light and dark, the newest stands out from the
+  background more than the oldest; the legend's stops and colours; zoomed in, cards are as before).
+  - **Follow-up: cap by admission too.** The claim is the author's; the cap should be
+    min(claim, the time the node admitted it), so nothing paints itself newer than its admission.
+    The page doesn't get that time yet (colin scoped it out of 0358). A stream-compatible way
+    (field-view, lux reviews): the viewer reads the seen event at each page's cursor (one `get` a
+    page; /personal's door 7802 answers it, the public door 7801 doesn't, field-view viewer.wisp's
+    comment above `reset-page`) and sends its `time` as a third word on `at` (every reader of
+    `at` splits on spaces and reads two words: tree-view stream.js, field-view page.wisp,
+    experiment chat.js), and on pull's payload line only when the page asks (`&time=1`, since
+    pages before it match that line exactly, stream.js `PAYLOAD`). The page stamps each event
+    with its page's time (else when it arrived) and keeps it in the cache, whose version goes up
+    once so old entries are read again.
 - When the window changes (a new event, a fold), positions are recomputed. Cards are kept by id,
   so a card that didn't move keeps its node, and the current card's offset on screen is kept.
 

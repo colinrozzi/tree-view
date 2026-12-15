@@ -22,7 +22,7 @@ const svg = (tag, attrs) => { const e = document.createElementNS(SVG, tag); for 
 export const CARD = { w: 300, h: 148, gx: 36, gy: 52, pad: 80 };
 const UX = CARD.w + CARD.gx, UY = CARD.h + CARD.gy;
 const MARGIN = 600;   // px around the viewport whose cards are drawn too
-const OV = 0.4;       // below this zoom a card's text can't be read: it is drawn as its heat instead
+export const OV = 0.4;   // below this zoom a card's text can't be read: it is drawn as its heat instead
 
 // relative time: 40s, 3m, 2h, 5d, or the date
 export function ago(ms, now = Date.now()) {
@@ -32,6 +32,16 @@ export function ago(ms, now = Date.now()) {
   if (s < 86400) return Math.floor(s / 3600) + 'h';
   if (s < 86400 * 30) return Math.floor(s / 86400) + 'd';
   return new Date(ms).toISOString().slice(0, 10);
+}
+// the age scale's legend (0358): one swatch a stop of layout.js's AGE_STOPS, coloured as a card of
+// that age is (tree.css, .heat), with its age under it
+const AGE_LABEL = (ms) => (ms < 60e3 ? 'now' : ms < 3600e3 ? '1 min' : ms < 86400e3 ? '1 h' : ms < 7 * 86400e3 ? '1 day' : ms < 365 * 86400e3 ? '1 week' : '1 year+');
+export function legendEl(stops) {
+  return el('div', { id: 'legend', hidden: '' }, el('span', { class: 'what' }, 'age'), stops.map(([ms, h]) => {
+    const sw = el('span', { class: 'sw heat' });
+    sw.style.setProperty('--heat', h.toFixed(3));
+    return el('span', { class: 'stop', 'data-heat': h.toFixed(3) }, sw, el('span', {}, AGE_LABEL(ms)));
+  }));
 }
 // who, as text: a verified name, or what is claimed and who signed it (5.3)
 export function whoText(w) {
@@ -58,7 +68,7 @@ export function cardEl(d, act) {
     class: 'card' + (d.machine ? ' machine' : ''), 'data-id': d.id, tabindex: '-1',
     onclick: () => act.current(d.id), ondblclick: () => act.anchor(d.id),
   }, head, el('div', { class: 'body' }, d.lines.map((l) => el('div', { class: 'line' }, l))), foot);
-  // how recent it is (layout.js's recency), which colours it when zoomed out (tree.css, .ov)
+  // its age on layout.js's scale, which colours it when zoomed out (tree.css, .ov)
   if (d.heat !== undefined) c.style.setProperty('--heat', d.heat.toFixed(3));
   return c;
 }

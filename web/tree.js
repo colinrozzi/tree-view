@@ -7,9 +7,9 @@ import { parseTrust, createIds, idEvent, refEvent, whoOf, refList, refTitle } fr
 import { machineKey, contract, genericCard } from './machines.js';
 import { createTicketIndex, readTicket } from './tickets.js';
 import { windowAround, budgetsFrom, budgetsQuery, BUDGETS } from './window.js';
-import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency } from './layout.js';
+import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency, AGE_STOPS } from './layout.js';
 import { connect } from './stream.js';
-import { el, createPlane, drawThread, whoText } from './view.js';
+import { el, createPlane, drawThread, whoText, legendEl, OV } from './view.js';
 
 // ── the address ──────────────────────────────────────────────────────────
 // the base is plain path segments, as tree-view's arg base is, so a crafted address (//host/tree/)
@@ -45,7 +45,7 @@ const F = { g: createGraph(), ids: createIds(parseTrust('')) };
 // the ticket reader's index, grown with the field (a reset starts it again)
 let TIX = createTicketIndex();
 // the last drawing: its layout (kept so live events move nothing) and what it was drawn from
-let drawnKey = '', drawnPos = null, T = null, W = null, Cn = null, shown = new Set();
+let drawnKey = '', drawnPos = null, T = null, W = null, Cn = null, shown = new Set(), drawnCards = new Map();
 
 // ── the page's parts ─────────────────────────────────────────────────────
 const $ = (id) => document.getElementById(id);
@@ -69,7 +69,24 @@ function setMode(mode) {
   P = null;
   drawnPos = null; drawnKey = '';
   render(true);
+  legend();
 }
+
+// zoomed out, the age scale's stops (0358), under the cards; nothing to read in thread mode
+const legendBox = legendEl(AGE_STOPS);
+document.body.append(legendBox);
+function legend() { legendBox.hidden = !(S.mode === 'grow' && P && P.z < OV); }
+function zoom(f) { if (P) { P.zoom(P.z * f); legend(); } }
+// a card's age moves with the clock: recolour what is drawn each minute, without drawing again
+function recolour() {
+  if (!Cn) return;
+  for (const [r, h] of recency(F.g, Cn, drawnCards.keys(), Date.now())) drawnCards.get(r).heat = h;
+  for (const c of plane.querySelectorAll('.card')) {
+    const d = drawnCards.get(c.dataset.id);
+    if (d) c.style.setProperty('--heat', d.heat.toFixed(3));
+  }
+}
+setInterval(recolour, 60e3);
 
 // ── the model ────────────────────────────────────────────────────────────
 function take(batch) {
@@ -190,7 +207,8 @@ function draw(full) {
   shown = visible(T, S.folds, cur);
   const cards = new Map();
   for (const r of shown) cards.set(r, cardData(r));
-  for (const [r, h] of recency(F.g, Cn, shown)) cards.get(r).heat = h;
+  for (const [r, h] of recency(F.g, Cn, shown, Date.now())) cards.get(r).heat = h;
+  drawnCards = cards;
   $('more-up').hidden = !W.moreUp;
   $('more-down').hidden = !W.moreDown;
   refsBar();
@@ -288,8 +306,8 @@ const grow = (k, n) => {
 };
 $('more-up').addEventListener('click', () => grow('up', 40));
 $('more-down').addEventListener('click', () => grow('down', 400));
-$('zoom-in').addEventListener('click', () => { if (P) P.zoom(P.z * 1.25); });
-$('zoom-out').addEventListener('click', () => { if (P) P.zoom(P.z / 1.25); });
+$('zoom-in').addEventListener('click', () => zoom(1.25));
+$('zoom-out').addEventListener('click', () => zoom(1 / 1.25));
 $('here').addEventListener('click', () => { if (P && Cn) P.centre(Cn.drawn[S.current] || T.anchor); });
 // find: every word must match who, kind, text or id (TREE.md 4.3); Enter goes to the next
 const find = $('find');
@@ -306,7 +324,7 @@ find.addEventListener('keydown', (e) => {
   }
   say('no match');
 });
-plane.addEventListener('wheel', (e) => { if (e.ctrlKey && P) { e.preventDefault(); P.zoom(P.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
+plane.addEventListener('wheel', (e) => { if (e.ctrlKey && P) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1); } }, { passive: false });
 // drag to pan, as well as scroll; a drag never counts as a click
 let drag = null;
 plane.addEventListener('pointerdown', (e) => {
@@ -355,8 +373,8 @@ addEventListener('keydown', (e) => {
   else if (e.key === 'A') { e.preventDefault(); reanchor(S.current || cur); }
   else if (e.key === 'Escape') closePanel();
   else if (e.key === '/') { e.preventDefault(); find.focus(); }
-  else if (P && (e.key === '=' || e.key === '+')) P.zoom(P.z * 1.25);
-  else if (P && e.key === '-') P.zoom(P.z / 1.25);
+  else if (P && (e.key === '=' || e.key === '+')) zoom(1.25);
+  else if (P && e.key === '-') zoom(1 / 1.25);
 });
 
 // ── start: the trust root, then the stream ───────────────────────────────
