@@ -50,14 +50,19 @@ button:focus-visible, summary:focus-visible, input:focus-visible, .card:focus-vi
 .card .mark { color: var(--muted); }
 .card .fold, .card .off { padding: 0 .4rem; font-size: .78rem; }
 .card.ov .head, .card.ov .body, .card.ov .foot { visibility: hidden; }
-/* zoomed out, a card is its recency (experiment 0357): --heat 0 (the oldest drawn) .. 1 (the newest),
-   from a muted blue-grey through violet and red to a bright amber. Lightness moves with it, so
-   the scale reads without hue too (colour-blind, greyscale): toward the page's background when old,
-   away from it when new */
-.card.ov { --h: calc(250 + var(--heat, 0) * 150); background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(90% - var(--heat, 0) * 38%)); }
+/* zoomed out, a card is its age (experiment 0358, layout.js's AGE_STOPS): --heat 1 (now) .. 0 (a
+   year or more), from a bright amber through red and violet to a muted blue-grey. Lightness moves
+   with it, so the scale reads without hue too (colour-blind, greyscale): away from the page's
+   background when new, toward it when old. The legend's swatches are the same colour */
+.card.ov, .heat { --h: calc(250 + var(--heat, 0) * 150); background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(90% - var(--heat, 0) * 38%)); }
 @media (prefers-color-scheme: dark) {
-  .card.ov { background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(20% + var(--heat, 0) * 42%)); }
+  .card.ov, .heat { background: hsl(var(--h) calc(10% + var(--heat, 0) * 80%) calc(20% + var(--heat, 0) * 42%)); }
 }
+#legend { position: fixed; left: 16px; bottom: 16px; z-index: 1; display: flex; gap: .45rem; padding: .35rem .5rem; font-size: .72rem; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+#legend[hidden] { display: none; }
+#legend .stop { display: flex; flex-direction: column; align-items: center; gap: .15rem; }
+#legend .what { align-self: center; }
+#legend .sw { width: 1.6rem; height: .9rem; border: 1px solid var(--line); border-radius: 3px; }
 
 /* thread mode: one column */
 #plane.thread { padding: 0 16px 3rem; }

@@ -2,6 +2,9 @@
 
 ## Unreleased (experiment 0350, step 5)
 
+- Zoomed out, a card's colour is its age on a fixed scale (experiment 0358), not its rank among the
+  cards drawn (0357): stops at a minute, an hour, a day and a week, log(age) between them, the
+  claimed time capped at now. A legend shows the stops, and the cards recolour each minute.
 - The ticket reader (web/tickets.js): a ticket card shows its counted number, status, agent, pr and
   note, by the desktop's rules, with "who" the name verified against id/; a step that doesn't count
   is shown as ignored, with why. web/sha256.js gives the genesis check (sm1 id) synchronously.

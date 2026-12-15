@@ -9,10 +9,11 @@
 # - open shows the event, and every link in it is <base>/tree/<64 hex>;
 # - fold hides what is below; thread mode is a column (and a phone's default);
 # - a name is shown only when its key signed it ("claims" otherwise), event text is only text;
+# - zoomed out, a card is coloured by its age on a fixed scale, with a legend (0358);
 # - a cached cursor the viewer doesn't know gets a reset, and the page starts over;
 # - timings on a big field (about 40,000 events, a 1,500-message thread).
 #   tests/test-page        (nix develop .#browser -c tests/test-page; BROWSERS=chromium to pick)
-import hashlib, http.server, json, os, queue, socketserver, sys, threading, time
+import hashlib, http.server, json, math, os, queue, socketserver, sys, threading, time
 from playwright.sync_api import sync_playwright
 
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,11 +32,12 @@ class Field:
         self.events, self.cursors, self.gen, self.lock = [], [], gen, threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.t = 1_700_000_000_000
-    def add(self, scope, kind, author=COLIN, parents=(), headers=(), text=None):
+    # t: the time the event claims (ms); by default a second after the last default
+    def add(self, scope, kind, author=COLIN, parents=(), headers=(), text=None, t=None):
         head = "\n".join(f"{k} {v}" for k, v in headers)
         body = head + ("\n\n" + text if text is not None else "")
-        self.t += 1000
-        canon = f"field 1\nauthor {author}\nscope {scope}\nkind {kind}\ntime {self.t}\n" + "".join(f"parent {p}\n" for p in sorted(parents)) + f"body {len(body.encode())}\n{body}"
+        if t is None: self.t += 1000; t = self.t
+        canon = f"field 1\nauthor {author}\nscope {scope}\nkind {kind}\ntime {t}\n" + "".join(f"parent {p}\n" for p in sorted(parents)) + f"body {len(body.encode())}\n{body}"
         eid = hashlib.sha256(canon.encode()).hexdigest()
         with self.cond:
             self.events.append([eid, scope, kind, "sig " + "0" * 128 + "\n" + canon])
@@ -140,15 +142,29 @@ def server(field_ref, port):
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return s
 
+now_ms = lambda: int(time.time() * 1000)
+MIN, HOUR, DAY = 60_000, 3_600_000, 86_400_000
+# the page's age scale (web/layout.js AGE_STOPS, experiment 0358), written out again: age -> heat
+AGE_STOPS = [(10_000, 1), (MIN, 0.8), (HOUR, 0.6), (DAY, 0.4), (7 * DAY, 0.2), (365 * DAY, 0)]
+def heat_of_age(age):
+    if age <= AGE_STOPS[0][0]: return 1
+    for (a0, h0), (a1, h1) in zip(AGE_STOPS, AGE_STOPS[1:]):
+        if age < a1: return h0 + (h1 - h0) * math.log(age / a0) / math.log(a1 / a0)
+    return 0
+
 def small_field(gen=0):
     f = Field(gen)
+    now = now_ms()
     f.add(f"id/bob", "id.key", REG, headers=[("from", "bob"), ("key", "b" * 64)])
-    root = f.add("chat/main", "msg", COLIN, headers=[("from", "colin")], text="the root")
-    a = f.add("chat/main", "msg", COLIN, [root], [("from", "colin")], "the anchor\nsecond line")
-    kids = [f.add("chat/main", "msg", "b" * 64, [a], [("from", "bob")], f"reply {i}") for i in range(3)]
-    f.add("chat/main", "msg", "b" * 64, [kids[0]], [("from", "bob")], "deeper")
-    side = f.add("chat/main", "msg", COLIN, [root], [("from", "colin")], "a side branch")
-    forged = f.add("chat/main", "msg", EVE, [a], [("from", "colin")], "eve, signing as colin")
+    # ages across the scale's stops, a year old down to half a minute
+    root = f.add("chat/main", "msg", COLIN, headers=[("from", "colin")], text="the root", t=now - 400 * DAY)
+    a = f.add("chat/main", "msg", COLIN, [root], [("from", "colin")], "the anchor\nsecond line", t=now - 8 * DAY)
+    kids = [f.add("chat/main", "msg", "b" * 64, [a], [("from", "bob")], f"reply {i}", t=now - ago) for i, ago in enumerate((2 * DAY, 3 * HOUR, 5 * MIN))]
+    f.add("chat/main", "msg", "b" * 64, [kids[0]], [("from", "bob")], "deeper", t=now - 30_000)
+    # backdated: admitted after the root, but claims the start of time
+    side = f.add("chat/main", "msg", COLIN, [root], [("from", "colin")], "a side branch", t=1)
+    # future-dated: claims a month from now, shown as just now
+    forged = f.add("chat/main", "msg", EVE, [a], [("from", "colin")], "eve, signing as colin", t=now + 30 * DAY)
     xss = f.add("chat/main", "msg", COLIN, [a], [("from", "colin")], '<img src=x onerror="window.pwned=1"> </div><script>window.pwned=2</script>')
     # a ticket as the ticket reader counts one: its id from its author and nonce, steps by key and value
     nonce = "ab" * 16
@@ -256,7 +272,7 @@ def main():
                 after = places()
                 check(same(before, after) and scroll0 == scrolled(), f"a click moved the layout: {[(k[:8], v, after.get(k)) for k, v in before.items() if after.get(k, v) != v][:3]} scroll {scroll0} -> {scrolled()}")
                 # a live event moves nothing
-                live = fr[0].add("chat/main", "msg", COLIN, [ids["kids"][1]], [("from", "colin")], "arrives live")
+                live = fr[0].add("chat/main", "msg", COLIN, [ids["kids"][1]], [("from", "colin")], "arrives live", t=now_ms())
                 try: page.wait_for_selector(f".card[data-id='{live}']", timeout=5000)
                 except Exception: check(False, "a live event didn't arrive")
                 after = places()
@@ -274,8 +290,9 @@ def main():
                     fold.click(); page.wait_for_timeout(150)
                     check(page.locator(".card", has_text="deeper").count() == 0, "fold didn't hide the reply below")
                     card(ids["kids"][0]).locator("button.fold").click(); page.wait_for_timeout(150)
-                # zoomed out, a card is its recency (0357): the newest drawn is the brightest, the oldest
-                # nearest the background, in light and dark; zoomed in, cards are as before
+                # zoomed out, a card is its age by the clock (0358): each card's --heat is its age on the
+                # scale, a backdated one old and a future-dated one now; the newest stands out from the page
+                # more than the oldest, in light and dark; the legend shows the stops in the cards' colours
                 for _ in range(5): page.click("#zoom-out")
                 page.wait_for_timeout(200)
                 heats = """() => { const lum = (s) => { const [r, g, b] = s.match(/[0-9.]+/g).map(Number).map((v) => v / 255);
@@ -283,20 +300,33 @@ def main():
                   const bg = lum(getComputedStyle(document.body).backgroundColor);
                   return [...document.querySelectorAll('#plane .card')].map((c) => [c.dataset.id, c.classList.contains('ov'),
                     Number(c.style.getPropertyValue('--heat')), Math.abs(lum(getComputedStyle(c).backgroundColor) - bg), getComputedStyle(c).backgroundColor, c.classList.contains('machine')]); }"""
+                legend = """() => { const l = document.getElementById('legend'); return [l.hidden, getComputedStyle(l).display,
+                  [...l.querySelectorAll('.stop')].map((s) => [s.textContent, Number(s.dataset.heat), getComputedStyle(s.querySelector('.sw')).backgroundColor])]; }"""
+                hs = {h[0]: h for h in page.evaluate(heats)}
+                want = {ids["root"]: 0, ids["a"]: heat_of_age(8 * DAY), ids["kids"][1]: heat_of_age(3 * HOUR),
+                        ids["kids"][2]: heat_of_age(5 * MIN), ids["side"]: 0, ids["forged"]: 1}
+                for k, w in want.items():
+                    check(k in hs and abs(hs[k][2] - w) < 0.02, f"a card's heat isn't its age: {k[:8]} {hs.get(k, [None, None, None])[2]} want {w:.3f}")
+                check(live in hs and hs[live][2] > 0.95, f"the live event, just written, isn't the newest: {hs.get(live)}")
                 for scheme in ("light", "dark"):
                     page.emulate_media(color_scheme=scheme); page.wait_for_timeout(100)
-                    hs = page.evaluate(heats)
-                    check(len(hs) >= 5 and all(h[1] for h in hs), f"{scheme}: zoomed out, cards aren't drawn as heat: {hs[:3]}")
-                    lo, hi = min(hs, key=lambda h: h[2]), max(hs, key=lambda h: h[2])
-                    check(hi[2] - lo[2] > 0.5 and hi[4] != lo[4], f"{scheme}: no gradient between oldest and newest: {lo} {hi}")
-                    check(hi[3] > lo[3] + 0.15, f"{scheme}: the newest card doesn't stand out from the page more than the oldest: {lo} {hi}")
+                    hs = {h[0]: h for h in page.evaluate(heats)}
+                    check(len(hs) >= 5 and all(h[1] for h in hs.values()), f"{scheme}: zoomed out, cards aren't drawn as heat")
+                    lo, hi = hs.get(ids["root"]), hs.get(ids["forged"])
+                    if check(lo and hi, f"{scheme}: the oldest or newest card isn't drawn"):
+                        check(hi[4] != lo[4] and hi[3] > lo[3] + 0.15, f"{scheme}: the newest card doesn't stand out from the page more than the oldest: {lo} {hi}")
+                        hidden, display, stops = page.evaluate(legend)
+                        check(not hidden and display != "none", f"{scheme}: zoomed out, the legend isn't shown")
+                        check([x[0] for x in stops] == ["now", "1 min", "1 h", "1 day", "1 week", "1 year+"] and [x[1] for x in stops] == [h for _, h in AGE_STOPS],
+                              f"{scheme}: the legend's stops: {stops}")
+                        check(stops and stops[0][2] == hi[4] and stops[-1][2] == lo[4], f"{scheme}: the legend's ends aren't the cards' colours: {stops} {hi[4]} {lo[4]}")
                 page.emulate_media(color_scheme="light")
-                check(reveal(live).get_attribute("style") and "--heat: 1.000" in reveal(live).get_attribute("style"), "the live event, admitted last, isn't the newest")
                 for _ in range(5): page.click("#zoom-in")
                 page.wait_for_timeout(200)
                 hs = page.evaluate(heats)
                 check(hs and not any(h[1] for h in hs) and len({h[4] for h in hs if not h[5]}) == 1,
                       f"zoomed in, cards aren't as before: {[(h[1], h[4]) for h in hs][:4]}")
+                check(page.evaluate(legend)[0], "zoomed in, the legend is still shown")
                 # thread mode
                 page.click("#mode"); page.wait_for_timeout(200)
                 check(page.locator("ol.thread .card").count() >= 5, "thread mode isn't a column")

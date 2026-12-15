@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { windowAround } from '../../web/window.js';
 import { contract } from '../../web/machines.js';
-import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency } from '../../web/layout.js';
+import { cardTree, visible, growLayout, growInto, threadLayout, pipes, recency, heatOfAge, AGE_STOPS } from '../../web/layout.js';
 import { field } from './field.js';
 
 // a seeded random field: n messages, each answering a random earlier one (or starting a root, once)
@@ -149,30 +149,68 @@ test('a 12,000-card window lays out in well under a second', () => {
   assert.ok(ms < 1000, `${ms} ms`);
 });
 
-test('recency ranks cards by the stream order, not the time they claim, and spans 0..1', () => {
+const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN, DAY = 24 * HOUR, WEEK = 7 * DAY;
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+
+test('the age scale: its checkpoints at a minute, an hour, a day and a week, newest brightest', () => {
+  near(heatOfAge(0), 1);
+  near(heatOfAge(10 * SEC), 1);
+  near(heatOfAge(MIN), 0.8);
+  near(heatOfAge(HOUR), 0.6);
+  near(heatOfAge(DAY), 0.4);
+  near(heatOfAge(WEEK), 0.2);
+  near(heatOfAge(365 * DAY), 0);
+  near(heatOfAge(10 * 365 * DAY), 0);
+  assert.deepEqual(AGE_STOPS.map(([, h]) => h), [1, 0.8, 0.6, 0.4, 0.2, 0]);
+  // between two stops it moves with log(age): the geometric middle of an hour and a day is halfway
+  near(heatOfAge(Math.sqrt(HOUR * DAY)), 0.5);
+  // and it only ever falls as a card ages, without a jump at a stop
+  let last = 2;
+  for (let a = SEC; a < 2 * 365 * DAY; a *= 1.07) { const h = heatOfAge(a); assert.ok(h <= last, `rose at ${a}`); last = h; }
+  for (const [a] of AGE_STOPS) assert.ok(Math.abs(heatOfAge(a * 0.999) - heatOfAge(a * 1.001)) < 0.01, `a jump at ${a}`);
+});
+
+test('recency is a card\'s age by the clock, the same wherever it is drawn', () => {
+  const now = 1_800_000_000_000;
   const f = field();
-  const root = f.add({ scope: 'chat/main', kind: 'msg', time: 5000 });
-  const a = f.add({ scope: 'chat/main', kind: 'msg', parents: [root], time: 6000 });
-  // admitted last, but claims a time before everything: still the newest
-  const back = f.add({ scope: 'chat/main', kind: 'msg', parents: [a], time: 1 });
+  const root = f.add({ scope: 'chat/main', kind: 'msg', time: now - WEEK });
+  const a = f.add({ scope: 'chat/main', kind: 'msg', parents: [root], time: now - HOUR });
+  const b = f.add({ scope: 'chat/main', kind: 'msg', parents: [a], time: now - MIN });
   const w = windowAround(f.g, root);
   const c = contract(f.g, w.ids);
-  const h = recency(f.g, c, [back, a, root]);
-  assert.equal(h.get(root), 0);
-  assert.equal(h.get(a), 0.5);
-  assert.equal(h.get(back), 1);
-  assert.equal(recency(f.g, c, [a]).get(a), 1);
+  const h = recency(f.g, c, [root, a, b], now);
+  near(h.get(root), 0.2); near(h.get(a), 0.6); near(h.get(b), 0.8);
+  // drawn alone, a card keeps its colour (0357 ranked the cards drawn: alone, any was the newest)
+  near(recency(f.g, c, [a], now).get(a), 0.6);
+  // and as the clock moves it drifts on its own: an hour on, the minute-old card is an hour old
+  near(recency(f.g, c, [b], now + HOUR - MIN).get(b), 0.6);
+});
+
+test('a backdated event shows old and a future-dated one shows as just now, never newer', () => {
+  const now = 1_800_000_000_000;
+  const f = field();
+  const root = f.add({ scope: 'chat/main', kind: 'msg', time: now - DAY });
+  // admitted last, but claims a time before everything: it is as old as it says
+  const back = f.add({ scope: 'chat/main', kind: 'msg', parents: [root], time: 1 });
+  const ahead = f.add({ scope: 'chat/main', kind: 'msg', parents: [root], time: now + 365 * DAY });
+  const w = windowAround(f.g, root);
+  const c = contract(f.g, w.ids);
+  const h = recency(f.g, c, [root, back, ahead], now);
+  near(h.get(back), 0);
+  near(h.get(ahead), 1);
+  near(h.get(root), 0.4);
 });
 
 test('a machine card is as recent as its newest step', () => {
+  const now = 1_800_000_000_000;
   const f = field();
-  const root = f.add({ scope: 'chat/main', kind: 'msg' });
+  const root = f.add({ scope: 'chat/main', kind: 'msg', time: now - WEEK });
   const sm = 'sm/ticket/' + 'ab'.repeat(32);
-  const gen = f.add({ scope: sm, kind: 'sm.new', parents: [root] });
-  const m = f.add({ scope: 'chat/main', kind: 'msg', parents: [root] });
-  f.add({ scope: sm, kind: 'sm.step', parents: [gen] });
+  const gen = f.add({ scope: sm, kind: 'sm.new', parents: [root], time: now - DAY });
+  const m = f.add({ scope: 'chat/main', kind: 'msg', parents: [root], time: now - DAY });
+  f.add({ scope: sm, kind: 'sm.step', parents: [gen], time: now - MIN });
   const w = windowAround(f.g, root);
   const c = contract(f.g, w.ids);
-  const h = recency(f.g, c, [root, gen, m]);
-  assert.deepEqual([h.get(root), h.get(m), h.get(gen)], [0, 0.5, 1]);
+  const h = recency(f.g, c, [root, gen, m], now);
+  near(h.get(root), 0.2); near(h.get(m), 0.4); near(h.get(gen), 0.8);
 });
