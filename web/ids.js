@@ -13,19 +13,22 @@ import { isId } from './event.js';
 
 const NAME = /^[a-z0-9._-]{1,64}$/;
 
-// <base>/tree/trust's text -> { registrars: Set(key), pinned: Map(name -> Set(key)) }. A line it
-// doesn't know is skipped, so a later word can be added without breaking an older page.
+// <base>/tree/trust's text -> { registrars: Set(key), pinned: Map(name -> Set(key)), mergers: Set(key) }.
+// A merger key (the phones that merge, today tova's and colin's) is the PR reader's (prs.js): only it
+// merges a PR, as the desktop's PR_MERGERS. A line it doesn't know is skipped, so a later word can be
+// added without breaking an older page.
 export function parseTrust(text) {
-  const registrars = new Set(), pinned = new Map();
+  const registrars = new Set(), pinned = new Map(), mergers = new Set();
   for (const line of String(text).split('\n')) {
     const w = line.split(' ');
     if (w[0] === 'registrar' && w.length === 2 && isId(w[1])) registrars.add(w[1]);
+    else if (w[0] === 'merger' && w.length === 2 && isId(w[1])) mergers.add(w[1]);
     else if (w[0] === 'pinned' && w.length === 3 && NAME.test(w[1]) && isId(w[2])) {
       if (!pinned.has(w[1])) pinned.set(w[1], new Set());
       pinned.get(w[1]).add(w[2]);
     }
   }
-  return { registrars, pinned };
+  return { registrars, pinned, mergers };
 }
 
 // an empty set of identities, from a trust root:
